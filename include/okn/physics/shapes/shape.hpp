@@ -1,8 +1,3 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#pragma once
 
-#ifndef OKN_PHYSICS_SHAPE_HPP
-#define OKN_PHYSICS_SHAPE_HPP
-
-#endif //OKN_PHYSICS_SHAPE_HPP
+#include <okn/physics/physics_types.hpp>

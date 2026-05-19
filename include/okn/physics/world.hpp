@@ -1,0 +1,46 @@
+#pragma once
+
+#include <okn/physics/physics_types.hpp>
+#include <okn/physics/dynamics/body.hpp>
+#include <okn/physics/dynamics/sleep.hpp>
+#include <okn/physics/dynamics/island_builder.hpp>
+#include <okn/physics/detection/collision_dispatch.hpp>
+#include <okn/physics/detection/contact_manifold.hpp>
+#include <okn/physics/broadphase/broadphase_sap.hpp>
+#include <okn/physics/solver/solver_pgs.hpp>
+#include <vector>
+
+namespace okn::physics {
+
+class PhysicsWorld {
+public:
+    PhysicsWorld();
+
+    auto create_body(const RigidBody& desc) -> u32;
+    void destroy_body(u32 body_id);
+    auto get_body(u32 body_id) -> RigidBody*;
+
+    void step(f32 dt);
+
+    void set_gravity(const Vec3& g) { gravity_ = g; }
+    auto body_count() const -> usize;
+
+private:
+    std::vector<RigidBody> bodies_;
+    std::vector<u32> free_ids_;
+
+    BroadphaseSAP broadphase_;
+    CollisionDispatch collision_dispatch_;
+    IslandBuilder island_builder_;
+    PgsSolver solver_;
+    SleepManager sleep_mgr_;
+
+    Vec3 gravity_{0.0f, -9.81f, 0.0f};
+
+    void broadphase_step(std::vector<std::pair<u32, u32>>& pairs);
+    void narrowphase_step(const std::vector<std::pair<u32, u32>>& pairs,
+                          std::vector<ContactManifold>& contacts);
+    void integrate_step(f32 dt, std::vector<ContactManifold>& contacts);
+};
+
+} // namespace okn::physics

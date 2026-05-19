@@ -1,8 +1,18 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#pragma once
 
-#ifndef OKN_PHYSICS_ISLAND_BUILDER_HPP
-#define OKN_PHYSICS_ISLAND_BUILDER_HPP
+#include <okn/physics/physics_types.hpp>
+#include <okn/physics/detection/contact_manifold.hpp>
+#include <vector>
 
-#endif //OKN_PHYSICS_ISLAND_BUILDER_HPP
+namespace okn::physics {
+
+class RigidBody;
+
+class IslandBuilder {
+public:
+    auto build_islands(const std::vector<RigidBody*>& bodies,
+                       const std::vector<ContactManifold>& contacts)
+        -> std::vector<std::vector<RigidBody*>>;
+};
+
+} // namespace okn::physics

@@ -1,8 +1,17 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#pragma once
 
-#ifndef OKN_PHYSICS_SLEEP_HPP
-#define OKN_PHYSICS_SLEEP_HPP
+#include <okn/physics/physics_types.hpp>
+#include <okn/physics/dynamics/body.hpp>
 
-#endif //OKN_PHYSICS_SLEEP_HPP
+namespace okn::physics {
+
+class SleepManager {
+public:
+    static constexpr f32 kSleepThreshold = 0.1f;
+    static constexpr f32 kSleepTime = 1.0f;
+
+    void update(RigidBody& body, f32 dt);
+    void wake(RigidBody& body);
+};
+
+} // namespace okn::physics

@@ -1,8 +1,19 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#pragma once
 
-#ifndef OKN_PHYSICS_EPA_HPP
-#define OKN_PHYSICS_EPA_HPP
+#include <okn/math/common/types.hpp>
+#include <okn/math/algebra/vec3.hpp>
+#include <okn/math/algebra/quat.hpp>
+#include <okn/physics/detection/gjk.hpp>
+#include <okn/physics/detection/contact_manifold.hpp>
+#include <vector>
 
-#endif //OKN_PHYSICS_EPA_HPP
+namespace okn::physics {
+
+class EpaDetector {
+public:
+    [[nodiscard]] auto compute_penetration(const std::vector<okn::math::Vec3>& gjk_simplex,
+                                            const GjkDetector::ShapeData& shape_a,
+                                            const GjkDetector::ShapeData& shape_b) -> ContactManifold;
+};
+
+} // namespace okn::physics

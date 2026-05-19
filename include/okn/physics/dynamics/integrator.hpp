@@ -1,8 +1,22 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#pragma once
 
-#ifndef OKN_PHYSICS_INTEGRATOR_HPP
-#define OKN_PHYSICS_INTEGRATOR_HPP
+#include <okn/physics/physics_types.hpp>
+#include <okn/physics/dynamics/body.hpp>
+#include <vector>
 
-#endif //OKN_PHYSICS_INTEGRATOR_HPP
+namespace okn::physics {
+
+inline void integrate_bodies(std::vector<RigidBody*>& island, f32 dt) {
+    for (auto* body : island) {
+        if (body) {
+            body->integrate(dt);
+        }
+    }
+}
+
+inline void clear_forces(RigidBody& body) {
+    body.force_accumulator = Vec3::zero();
+    body.torque_accumulator = Vec3::zero();
+}
+
+} // namespace okn::physics

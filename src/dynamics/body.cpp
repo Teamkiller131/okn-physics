@@ -1,3 +1,83 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#include <okn/physics/dynamics/body.hpp>
+#include <cmath>
+
+namespace okn::physics {
+
+namespace {
+
+auto quat_mul(const okn::math::Quat& a, const okn::math::Quat& b) -> okn::math::Quat {
+    return {
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    };
+}
+
+auto quat_normalize(okn::math::Quat q) -> okn::math::Quat {
+    f32 len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    if (len_sq > 1e-10f) {
+        f32 inv = 1.0f / std::sqrt(len_sq);
+        q.x *= inv;
+        q.y *= inv;
+        q.z *= inv;
+        q.w *= inv;
+    }
+    return q;
+}
+
+} // namespace
+
+RigidBody::RigidBody() = default;
+
+void RigidBody::integrate(f32 dt) {
+    if (type == BodyType::kStatic) return;
+    if (asleep) return;
+
+    linear_velocity += force_accumulator * (inv_mass * dt);
+
+    Vec3 angular_acc{};
+    angular_acc.x = inv_inertia_tensor.x * torque_accumulator.x;
+    angular_acc.y = inv_inertia_tensor.y * torque_accumulator.y;
+    angular_acc.z = inv_inertia_tensor.z * torque_accumulator.z;
+    angular_velocity += angular_acc * dt;
+
+    okn::math::Quat omega_quat(angular_velocity.x, angular_velocity.y, angular_velocity.z, 0.0f);
+    okn::math::Quat dq = quat_mul(omega_quat, rotation);
+    dq.x *= 0.5f * dt;
+    dq.y *= 0.5f * dt;
+    dq.z *= 0.5f * dt;
+    dq.w *= 0.5f * dt;
+    rotation.x += dq.x;
+    rotation.y += dq.y;
+    rotation.z += dq.z;
+    rotation.w += dq.w;
+    rotation = quat_normalize(rotation);
+
+    position += linear_velocity * dt;
+}
+
+void RigidBody::apply_force(const Vec3& force, const Vec3& point) {
+    force_accumulator += force;
+    torque_accumulator += Vec3::cross(point - position, force);
+}
+
+void RigidBody::apply_impulse(const Vec3& impulse, const Vec3& point) {
+    linear_velocity += impulse * inv_mass;
+    Vec3 r = point - position;
+    Vec3 angular_impulse = Vec3::cross(r, impulse);
+    angular_velocity.x += inv_inertia_tensor.x * angular_impulse.x;
+    angular_velocity.y += inv_inertia_tensor.y * angular_impulse.y;
+    angular_velocity.z += inv_inertia_tensor.z * angular_impulse.z;
+}
+
+void RigidBody::set_shape(ICollisionShape* shape) {
+    shape_ = shape;
+}
+
+auto RigidBody::world_aabb() const -> okn::math::Aabb {
+    okn::math::Vec3 half_extent(0.5f, 0.5f, 0.5f);
+    return {position - half_extent, position + half_extent};
+}
+
+} // namespace okn::physics

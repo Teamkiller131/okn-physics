@@ -1,8 +1,26 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#pragma once
 
-#ifndef OKN_PHYSICS_SOLVER_PGS_HPP
-#define OKN_PHYSICS_SOLVER_PGS_HPP
+#include <okn/physics/solver/solver.hpp>
 
-#endif //OKN_PHYSICS_SOLVER_PGS_HPP
+namespace okn::physics {
+
+class PgsSolver : public ISolver {
+public:
+    struct Config {
+        u32 iterations = 10;
+        f32 baumgarte = 0.2f;
+        f32 slop = 0.001f;
+    };
+
+    explicit PgsSolver(const Config& config = {});
+
+    void solve(const std::vector<RigidBody*>& island,
+               std::vector<ContactManifold>& contacts, f32 dt) override;
+
+private:
+    Config config_;
+
+    void solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt);
+};
+
+} // namespace okn::physics

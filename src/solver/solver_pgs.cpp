@@ -1,3 +1,123 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#include <okn/physics/solver/solver_pgs.hpp>
+#include <okn/physics/dynamics/body.hpp>
+#include <algorithm>
+#include <cmath>
+
+namespace okn::physics {
+
+PgsSolver::PgsSolver(const Config& config) : config_(config) {}
+
+void PgsSolver::solve(const std::vector<RigidBody*>& island,
+                      std::vector<ContactManifold>& contacts, f32 dt) {
+    std::vector<ContactManifold*> island_contacts;
+    for (auto& manifold : contacts) {
+        for (auto* body : island) {
+            if (body->body_id == manifold.body_a || body->body_id == manifold.body_b) {
+                island_contacts.push_back(&manifold);
+                break;
+            }
+        }
+    }
+
+    for (u32 iteration = 0; iteration < config_.iterations; ++iteration) {
+        for (auto* manifold : island_contacts) {
+            RigidBody* body_a = nullptr;
+            RigidBody* body_b = nullptr;
+            for (auto* body : island) {
+                if (body->body_id == manifold->body_a) body_a = body;
+                if (body->body_id == manifold->body_b) body_b = body;
+            }
+            if (!body_a || !body_b) continue;
+
+            for (auto& cp : manifold->points) {
+                solve_contact(cp, *body_a, *body_b, dt);
+            }
+        }
+    }
+
+    for (auto* manifold : island_contacts) {
+        RigidBody* body_a = nullptr;
+        RigidBody* body_b = nullptr;
+        for (auto* body : island) {
+            if (body->body_id == manifold->body_a) body_a = body;
+            if (body->body_id == manifold->body_b) body_b = body;
+        }
+        if (!body_a || !body_b) continue;
+
+        for (auto& cp : manifold->points) {
+            f32 penetration = cp.penetration - config_.slop;
+            if (penetration <= 0.0f) continue;
+
+            f32 total_inv_mass = body_a->inv_mass + body_b->inv_mass;
+            if (total_inv_mass <= 0.0f) continue;
+
+            f32 correction = (config_.baumgarte / dt) * penetration / total_inv_mass;
+            Vec3 correction_vec = cp.normal * correction;
+
+            if (body_a->type != BodyType::kStatic) {
+                body_a->position -= correction_vec * body_a->inv_mass;
+            }
+            if (body_b->type != BodyType::kStatic) {
+                body_b->position += correction_vec * body_b->inv_mass;
+            }
+        }
+    }
+}
+
+void PgsSolver::solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt) {
+    (void)dt;
+    if (a.type == BodyType::kStatic && b.type == BodyType::kStatic) return;
+
+    Vec3 r_a = cp.position - a.position;
+    Vec3 r_b = cp.position - b.position;
+
+    Vec3 vel_a = a.linear_velocity + Vec3::cross(a.angular_velocity, r_a);
+    Vec3 vel_b = b.linear_velocity + Vec3::cross(b.angular_velocity, r_b);
+    Vec3 relative_vel = vel_b - vel_a;
+
+    f32 vn = Vec3::dot(relative_vel, cp.normal);
+    if (vn >= 0.0f) return;
+
+    Vec3 normal = cp.normal;
+
+    f32 inv_mass_sum = a.inv_mass + b.inv_mass;
+
+    Vec3 cross_a = Vec3::cross(r_a, normal);
+    Vec3 cross_b = Vec3::cross(r_b, normal);
+    f32 term_a = a.inv_inertia_tensor.x * cross_a.x * cross_a.x +
+                 a.inv_inertia_tensor.y * cross_a.y * cross_a.y +
+                 a.inv_inertia_tensor.z * cross_a.z * cross_a.z;
+    f32 term_b = b.inv_inertia_tensor.x * cross_b.x * cross_b.x +
+                 b.inv_inertia_tensor.y * cross_b.y * cross_b.y +
+                 b.inv_inertia_tensor.z * cross_b.z * cross_b.z;
+    f32 denom = inv_mass_sum + term_a + term_b;
+
+    if (denom <= 0.0f) return;
+
+    f32 j = -(1.0f + a.material.restitution * b.material.restitution) * vn / denom;
+
+    f32 accumulated = cp.accumulated_normal_impulse;
+    f32 j_old = accumulated;
+    accumulated = std::max(0.0f, accumulated + j);
+    j = accumulated - j_old;
+    cp.accumulated_normal_impulse = accumulated;
+
+    Vec3 impulse = normal * j;
+
+    if (a.type != BodyType::kStatic) {
+        a.linear_velocity -= impulse * a.inv_mass;
+        Vec3 ang_impulse_a = Vec3::cross(r_a, impulse);
+        a.angular_velocity.x -= a.inv_inertia_tensor.x * ang_impulse_a.x;
+        a.angular_velocity.y -= a.inv_inertia_tensor.y * ang_impulse_a.y;
+        a.angular_velocity.z -= a.inv_inertia_tensor.z * ang_impulse_a.z;
+    }
+    if (b.type != BodyType::kStatic) {
+        b.linear_velocity += impulse * b.inv_mass;
+        Vec3 ang_impulse_b = Vec3::cross(r_b, impulse);
+        b.angular_velocity.x += b.inv_inertia_tensor.x * ang_impulse_b.x;
+        b.angular_velocity.y += b.inv_inertia_tensor.y * ang_impulse_b.y;
+        b.angular_velocity.z += b.inv_inertia_tensor.z * ang_impulse_b.z;
+    }
+}
+
+} // namespace okn::physics

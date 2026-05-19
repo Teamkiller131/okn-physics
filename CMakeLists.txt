@@ -29,6 +29,9 @@ file(GLOB_RECURSE ${PROJECT_NAME}_SRC
 
 add_library(${PROJECT_NAME} STATIC ${${PROJECT_NAME}_SRC})
 target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(${PROJECT_NAME} PUBLIC okn-math okn-core)
+target_link_libraries(${PROJECT_NAME} PUBLIC okn-math)
+target_link_libraries(${PROJECT_NAME} PUBLIC okn-core okn-math)
 
 # Compile definitions based on options
 if(OKN_PHYSICS_ENABLE_CCD)

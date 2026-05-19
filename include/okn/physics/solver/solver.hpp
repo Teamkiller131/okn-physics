@@ -1,8 +1,18 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#pragma once
 
-#ifndef OKN_PHYSICS_SOLVER_HPP
-#define OKN_PHYSICS_SOLVER_HPP
+#include <okn/physics/physics_types.hpp>
+#include <okn/physics/detection/contact_manifold.hpp>
+#include <vector>
 
-#endif //OKN_PHYSICS_SOLVER_HPP
+namespace okn::physics {
+
+class RigidBody;
+
+class ISolver {
+public:
+    virtual ~ISolver() = default;
+    virtual void solve(const std::vector<RigidBody*>& island,
+                       std::vector<ContactManifold>& contacts, f32 dt) = 0;
+};
+
+} // namespace okn::physics
