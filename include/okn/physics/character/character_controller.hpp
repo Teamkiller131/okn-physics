@@ -1,6 +1,7 @@
 #pragma once
 
 #include <okn/physics/physics_types.hpp>
+#include <okn/physics/dynamics/body_desc.hpp>
 #include <okn/math/algebra/vec3.hpp>
 
 namespace okn::physics {
