@@ -1,3 +1,4 @@
-//
-// Created by Teamkiller on 2025/12/23.
-//
+#include <okn/physics/fluids/fluid_settings.hpp>
+
+namespace okn::physics {
+} // namespace okn::physics
