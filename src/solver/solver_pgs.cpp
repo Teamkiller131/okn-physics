@@ -78,6 +78,8 @@ void PgsSolver::apply_bounce(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 d
     f32 den = isum+ta+tb; if(den<=0)return;
 
     f32 j = -(1.0f+rest)*vn/den;
+    // Initialize accumulated from bounce magnitude — friction needs normal force reference
+    if(j > cp.accumulated_normal_impulse) cp.accumulated_normal_impulse = j;
     Vec3 imp = {n.x*j, n.y*j, n.z*j};
     if(a.type!=BodyType::kStatic){
         a.linear_velocity.x-=imp.x*a.inv_mass;a.linear_velocity.y-=imp.y*a.inv_mass;a.linear_velocity.z-=imp.z*a.inv_mass;
