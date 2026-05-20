@@ -162,6 +162,9 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         if (t == ShapeType::kSphere && data) return static_cast<const Sphere*>(data)->radius();
         return -1.0f;
     };
+    auto is_capsule = [](ShapeType t, const void* data) -> bool {
+        return t == ShapeType::kCapsule && data;
+    };
     // Helper: get box half extents
     auto get_box = [](ShapeType t, const void* data) -> bool {
         return t == ShapeType::kBox && data;
@@ -169,11 +172,6 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     auto get_box_he = [](const void* data) -> Vec3 {
         return static_cast<const Box*>(data)->half_extents();
     };
-
-    f32 ra = get_sphere(ta, a.shape_specific_data);
-    f32 rb = get_sphere(tb, b.shape_specific_data);
-    bool ba = get_box(ta, a.shape_specific_data);
-    bool bb = get_box(tb, b.shape_specific_data);
 
     auto add_sphere_sphere = [&](const Vec3& pa, f32 r1, const Vec3& pb, f32 r2) -> bool {
         Vec3 d = {pa.x-pb.x, pa.y-pb.y, pa.z-pb.z};
@@ -270,18 +268,72 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         return false;
     };
 
+    auto capsule_vs_sphere = [&](const CollisionShapeData& cap, const CollisionShapeData& sph) -> bool {
+        auto* c = static_cast<const Capsule*>(cap.shape_specific_data);
+        float cr = c->radius(), chh = c->half_height();
+        float sr = static_cast<const Sphere*>(sph.shape_specific_data)->radius();
+        // Sphere center → capsule local space
+        Vec3 wd = {sph.position.x - cap.position.x, sph.position.y - cap.position.y, sph.position.z - cap.position.z};
+        Vec3 lc;
+        f32 qx=cap.rotation.x, qy=cap.rotation.y, qz=cap.rotation.z, qw=cap.rotation.w;
+        if(qx!=0||qy!=0||qz!=0){
+            RotMat rm = quat_to_rot_mat(qx,qy,qz,qw);
+            lc = rotate_world_to_local(rm, wd);
+        }else{lc=wd;}
+        // Closest point on capsule axis segment to sphere center
+        float t = lc.y;
+        if(t<-chh)t=-chh; else if(t>chh)t=chh;
+        Vec3 local_pt{0,t,0};
+        Vec3 local_axis{lc.x - local_pt.x, lc.y - local_pt.y, lc.z - local_pt.z};
+        float dsq = local_axis.x*local_axis.x + local_axis.y*local_axis.y + local_axis.z*local_axis.z;
+        float sum_r = cr + sr;
+        if(dsq < sum_r*sum_r && dsq > 0.000001f){
+            float dist = std::sqrt(dsq);
+            Vec3 local_norm = {local_axis.x/dist, local_axis.y/dist, local_axis.z/dist};
+            Vec3 world_norm;
+            if(qx!=0||qy!=0||qz!=0){
+                RotMat rm = quat_to_rot_mat(qx,qy,qz,qw);
+                world_norm = rotate_local_to_world(rm, local_norm, {0,0,0});
+            }else{world_norm=local_norm;}
+            Vec3 world_pt;
+            if(qx!=0||qy!=0||qz!=0){
+                RotMat rm = quat_to_rot_mat(qx,qy,qz,qw);
+                world_pt = rotate_local_to_world(rm, local_pt, cap.position);
+            }else{world_pt={cap.position.x+local_pt.x, cap.position.y+local_pt.y, cap.position.z+local_pt.z};}
+            ContactPoint cp;
+            cp.normal = world_norm;
+            cp.penetration = sum_r - dist;
+            cp.position = {world_pt.x + world_norm.x * cr, world_pt.y + world_norm.y * cr, world_pt.z + world_norm.z * cr};
+            m.add_contact(cp);
+            return true;
+        }
+        return false;
+    };
+
     // Dispatch
-    if(ra>=0 && rb>=0){
-        add_sphere_sphere(a.position, ra, b.position, rb);
-    }else if(ra>=0 && bb){
+    f32 ca_r = get_sphere(ta, a.shape_specific_data);
+    f32 cb_r = get_sphere(tb, b.shape_specific_data);
+    bool ba = get_box(ta, a.shape_specific_data);
+    bool bb_ = get_box(tb, b.shape_specific_data);
+    bool ca = is_capsule(ta, a.shape_specific_data);
+    bool cb = is_capsule(tb, b.shape_specific_data);
+
+    if(ca_r>=0 && cb_r>=0){
+        add_sphere_sphere(a.position, ca_r, b.position, cb_r);
+    }else if(ca_r>=0 && cb){
+        capsule_vs_sphere(b, a);  // b is capsule, a is sphere
+    }else if(ca && cb_r>=0){
+        capsule_vs_sphere(a, b);  // a is capsule, b is sphere
+    }else if(ca_r>=0 && bb_){
         sphere_vs_box(a, b);
-    }else if(ba && rb>=0){
+    }else if(ba && cb_r>=0){
         sphere_vs_box(b, a);
-    }else if(ba && bb){
+    }else if(ba && bb_){
         box_vs_box(a, b);
     }else{
         // Generic fallback: sphere-ray based
-        f32 ar = (ra>=0)?ra:0.5f, br2 = (rb>=0)?rb:0.5f;
+        f32 ar = (ca_r>=0)?ca_r:(is_capsule(ta,a.shape_specific_data)?(static_cast<const Capsule*>(a.shape_specific_data)->radius()+static_cast<const Capsule*>(a.shape_specific_data)->half_height()):0.5f);
+        f32 br2 = (cb_r>=0)?cb_r:(is_capsule(tb,b.shape_specific_data)?(static_cast<const Capsule*>(b.shape_specific_data)->radius()+static_cast<const Capsule*>(b.shape_specific_data)->half_height()):0.5f);
         Vec3 d2={a.position.x-b.position.x,a.position.y-b.position.y,a.position.z-b.position.z};
         f32 dsq2=d2.x*d2.x+d2.y*d2.y+d2.z*d2.z;
         f32 sr2=ar+br2;
