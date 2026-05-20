@@ -75,15 +75,23 @@ void PgsSolver::solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 
         bias = config_.baumgarte * excess / dt;
         if (bias > 6.0f) bias = 6.0f;
     }
-    f32 effective_vn = vn + bias;
-    if (effective_vn >= 0.0f) return;
 
-    // Impulse: bring effective_vn to >= 0
-    // With restitution: effective_vn -> -restitution * effective_vn (only on impact)
+    // CRITICAL: never skip if approaching (vn < 0) or penetrating (excess > 0)
+    if (vn >= 0.0f && excess <= 0.0f) return;
+
+    // Compute target velocity
     f32 restitution = a.material.restitution * b.material.restitution;
-    f32 bounce = (vn < -1.0f && restitution > 0.001f) ? (1.0f + restitution) : 1.0f;
+    f32 target_vn = 0.0f;  // default: at least stop approach
 
-    f32 j = -bounce * effective_vn / denom;
+    if (vn < -1.0f && restitution > 0.001f) {
+        target_vn = -restitution * vn;  // bounce
+    }
+    target_vn += bias;  // always add penetration correction
+
+    f32 needed_dv = target_vn - vn;
+    if (needed_dv <= 0.0f) return;
+
+    f32 j = needed_dv / denom;
 
     f32 old_j = cp.accumulated_normal_impulse;
     cp.accumulated_normal_impulse = std::max(0.0f, old_j + j);
