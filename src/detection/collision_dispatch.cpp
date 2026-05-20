@@ -165,6 +165,9 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     auto is_capsule = [](ShapeType t, const void* data) -> bool {
         return t == ShapeType::kCapsule && data;
     };
+    auto is_hull = [](ShapeType t, const void* data) -> bool {
+        return t == ShapeType::kHull && data;
+    };
     // Helper: get box half extents
     auto get_box = [](ShapeType t, const void* data) -> bool {
         return t == ShapeType::kBox && data;
@@ -317,6 +320,8 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     bool bb_ = get_box(tb, b.shape_specific_data);
     bool ca = is_capsule(ta, a.shape_specific_data);
     bool cb = is_capsule(tb, b.shape_specific_data);
+    bool ha = is_hull(ta, a.shape_specific_data);
+    bool hb = is_hull(tb, b.shape_specific_data);
 
     if(ca_r>=0 && cb_r>=0){
         add_sphere_sphere(a.position, ca_r, b.position, cb_r);
@@ -330,6 +335,17 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         sphere_vs_box(b, a);
     }else if(ba && bb_){
         box_vs_box(a, b);
+    }else if(ha || hb){
+        // Hull-involved collision: use GJK + EPA
+        auto supp_a = make_support(ta, a.shape_specific_data, a.position, a.rotation);
+        auto supp_b = make_support(tb, b.shape_specific_data, b.position, b.rotation);
+        GjkDetector::ShapeData sda{supp_a}, sdb{supp_b};
+        auto gjk_result = gjk_.intersect(sda, a.position, a.rotation, sdb, b.position, b.rotation);
+        if (gjk_result.intersecting && gjk_result.simplex.size() >= 4) {
+            auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
+            m.body_a = 0; m.body_b = 0;
+            for (auto& cp : epa_result.points) m.add_contact(cp);
+        }
     }else{
         // Generic fallback: sphere-ray based
         f32 ar = (ca_r>=0)?ca_r:(is_capsule(ta,a.shape_specific_data)?(static_cast<const Capsule*>(a.shape_specific_data)->radius()+static_cast<const Capsule*>(a.shape_specific_data)->half_height()):0.5f);
