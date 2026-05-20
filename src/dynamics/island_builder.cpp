@@ -46,11 +46,20 @@ auto IslandBuilder::build_islands(const std::vector<RigidBody*>& bodies,
     std::unordered_map<u32, std::vector<RigidBody*>> island_map;
     for (u32 i = 0; i < parent.size(); ++i) {
         RigidBody* body = bodies[i];
-        if (body->type == BodyType::kStatic) {
-            continue;
-        }
         u32 root = find(i);
         island_map[root].push_back(body);
+    }
+    // Filter out islands that contain only static bodies
+    std::vector<u32> remove_roots;
+    for (auto& [root, island] : island_map) {
+        bool has_dynamic = false;
+        for (auto* b : island) {
+            if (b->type != BodyType::kStatic) { has_dynamic = true; break; }
+        }
+        if (!has_dynamic) remove_roots.push_back(root);
+    }
+    for (auto root : remove_roots) {
+        island_map.erase(root);
     }
 
     std::vector<std::vector<RigidBody*>> islands;

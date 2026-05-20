@@ -48,7 +48,9 @@ void PgsSolver::solve(const std::vector<RigidBody*>& island,
             f32 penetration = cp.penetration - config_.slop;
             if (penetration <= 0.0f) continue;
 
-            f32 total_inv_mass = body_a->inv_mass + body_b->inv_mass;
+            f32 inv_a2 = (body_a->type == BodyType::kStatic) ? 0.0f : body_a->inv_mass;
+            f32 inv_b2 = (body_b->type == BodyType::kStatic) ? 0.0f : body_b->inv_mass;
+            f32 total_inv_mass = inv_a2 + inv_b2;
             if (total_inv_mass <= 0.0f) continue;
 
             f32 correction = (config_.baumgarte / dt) * penetration / total_inv_mass;
@@ -80,16 +82,20 @@ void PgsSolver::solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 
 
     Vec3 normal = cp.normal;
 
-    f32 inv_mass_sum = a.inv_mass + b.inv_mass;
+    f32 inv_a = (a.type == BodyType::kStatic) ? 0.0f : a.inv_mass;
+    f32 inv_b = (b.type == BodyType::kStatic) ? 0.0f : b.inv_mass;
+    f32 inv_mass_sum = inv_a + inv_b;
 
     Vec3 cross_a = Vec3::cross(r_a, normal);
     Vec3 cross_b = Vec3::cross(r_b, normal);
-    f32 term_a = a.inv_inertia_tensor.x * cross_a.x * cross_a.x +
-                 a.inv_inertia_tensor.y * cross_a.y * cross_a.y +
-                 a.inv_inertia_tensor.z * cross_a.z * cross_a.z;
-    f32 term_b = b.inv_inertia_tensor.x * cross_b.x * cross_b.x +
-                 b.inv_inertia_tensor.y * cross_b.y * cross_b.y +
-                 b.inv_inertia_tensor.z * cross_b.z * cross_b.z;
+    f32 term_a = (a.type == BodyType::kStatic) ? 0.0f :
+        (a.inv_inertia_tensor.x * cross_a.x * cross_a.x +
+         a.inv_inertia_tensor.y * cross_a.y * cross_a.y +
+         a.inv_inertia_tensor.z * cross_a.z * cross_a.z);
+    f32 term_b = (b.type == BodyType::kStatic) ? 0.0f :
+        (b.inv_inertia_tensor.x * cross_b.x * cross_b.x +
+         b.inv_inertia_tensor.y * cross_b.y * cross_b.y +
+         b.inv_inertia_tensor.z * cross_b.z * cross_b.z);
     f32 denom = inv_mass_sum + term_a + term_b;
 
     if (denom <= 0.0f) return;
