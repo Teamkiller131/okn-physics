@@ -199,8 +199,11 @@ void PgsSolver::solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 
         f32 denom_t = inv_mass_sum + tta + ttb;
         if (denom_t > 0.0f) {
             f32 jt = -vt_len / denom_t;
+            // Coulomb limit: |friction| <= mu * accumulated_normal
             f32 mu = a.material.friction * b.material.friction;
             f32 jt_max = mu * cp.accumulated_normal_impulse;
+            // Also limit per-step friction to prevent spin→linear launch
+            if (jt_max > 0.5f) jt_max = 0.5f;
             if (jt > jt_max) jt = jt_max;
             if (jt < -jt_max) jt = -jt_max;
             Vec3 fi = {tangent_dir.x*jt, tangent_dir.y*jt, tangent_dir.z*jt};
