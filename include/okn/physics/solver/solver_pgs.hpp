@@ -8,8 +8,8 @@ class PgsSolver : public ISolver {
 public:
     struct Config {
         u32 iterations = 10;
-        f32 baumgarte = 0.2f;
-        f32 slop = 0.001f;
+        f32 baumgarte = 0.4f;
+        f32 slop = 0.005f;
     };
 
     explicit PgsSolver(const Config& config = {});
