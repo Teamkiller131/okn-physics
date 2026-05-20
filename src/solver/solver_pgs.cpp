@@ -124,6 +124,62 @@ void PgsSolver::solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 
         b.angular_velocity.y += b.inv_inertia_tensor.y * ang_impulse_b.y;
         b.angular_velocity.z += b.inv_inertia_tensor.z * ang_impulse_b.z;
     }
+
+    // ── Friction (tangent) impulse ────────────────────────
+    // Recompute relative velocity after normal impulse
+    vel_a = a.linear_velocity + Vec3::cross(a.angular_velocity, r_a);
+    vel_b = b.linear_velocity + Vec3::cross(b.angular_velocity, r_b);
+    relative_vel = vel_b - vel_a;
+
+    // Tangent velocity: remove normal component
+    f32 vt_n = Vec3::dot(relative_vel, normal);
+    Vec3 tangent_vel = {relative_vel.x - vt_n*normal.x,
+                        relative_vel.y - vt_n*normal.y,
+                        relative_vel.z - vt_n*normal.z};
+    f32 vt_len = std::sqrt(tangent_vel.x*tangent_vel.x + tangent_vel.y*tangent_vel.y + tangent_vel.z*tangent_vel.z);
+    if (vt_len > 0.0001f) {
+        Vec3 tangent_dir = {tangent_vel.x/vt_len, tangent_vel.y/vt_len, tangent_vel.z/vt_len};
+
+        // Friction impulse needed to stop tangent motion
+        Vec3 cross_ta = Vec3::cross(r_a, tangent_dir);
+        Vec3 cross_tb = Vec3::cross(r_b, tangent_dir);
+        f32 term_ta = (a.type == BodyType::kStatic) ? 0.0f :
+            (a.inv_inertia_tensor.x * cross_ta.x * cross_ta.x +
+             a.inv_inertia_tensor.y * cross_ta.y * cross_ta.y +
+             a.inv_inertia_tensor.z * cross_ta.z * cross_ta.z);
+        f32 term_tb = (b.type == BodyType::kStatic) ? 0.0f :
+            (b.inv_inertia_tensor.x * cross_tb.x * cross_tb.x +
+             b.inv_inertia_tensor.y * cross_tb.y * cross_tb.y +
+             b.inv_inertia_tensor.z * cross_tb.z * cross_tb.z);
+        f32 denom_t = inv_mass_sum + term_ta + term_tb;
+        if (denom_t > 0.0f) {
+            f32 jt = -vt_len / denom_t;
+            // Coulomb limit: |friction| <= mu * accumulated_normal
+            f32 mu = a.material.friction * b.material.friction;
+            f32 jt_max = mu * cp.accumulated_normal_impulse;
+            if (jt > jt_max) jt = jt_max;
+            if (jt < -jt_max) jt = -jt_max;
+            Vec3 friction_impulse = {tangent_dir.x * jt, tangent_dir.y * jt, tangent_dir.z * jt};
+            if (a.type != BodyType::kStatic) {
+                a.linear_velocity = {a.linear_velocity.x - friction_impulse.x * a.inv_mass,
+                                     a.linear_velocity.y - friction_impulse.y * a.inv_mass,
+                                     a.linear_velocity.z - friction_impulse.z * a.inv_mass};
+                Vec3 fa = Vec3::cross(r_a, friction_impulse);
+                a.angular_velocity.x -= a.inv_inertia_tensor.x * fa.x;
+                a.angular_velocity.y -= a.inv_inertia_tensor.y * fa.y;
+                a.angular_velocity.z -= a.inv_inertia_tensor.z * fa.z;
+            }
+            if (b.type != BodyType::kStatic) {
+                b.linear_velocity = {b.linear_velocity.x + friction_impulse.x * b.inv_mass,
+                                     b.linear_velocity.y + friction_impulse.y * b.inv_mass,
+                                     b.linear_velocity.z + friction_impulse.z * b.inv_mass};
+                Vec3 fb = Vec3::cross(r_b, friction_impulse);
+                b.angular_velocity.x += b.inv_inertia_tensor.x * fb.x;
+                b.angular_velocity.y += b.inv_inertia_tensor.y * fb.y;
+                b.angular_velocity.z += b.inv_inertia_tensor.z * fb.z;
+            }
+        }
+    }
 }
 
 } // namespace okn::physics

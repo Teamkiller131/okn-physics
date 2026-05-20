@@ -194,24 +194,48 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     auto sphere_vs_box = [&](const CollisionShapeData& s, const CollisionShapeData& bx) -> bool {
         f32 r = s.type==ShapeType::kSphere&&s.shape_specific_data?static_cast<const Sphere*>(s.shape_specific_data)->radius():0.5f;
         Vec3 he = static_cast<const Box*>(bx.shape_specific_data)->half_extents();
-        // Find closest point on box to sphere center
-        Vec3 d = {s.position.x-bx.position.x, s.position.y-bx.position.y, s.position.z-bx.position.z};
-        Vec3 closest = bx.position;
-        Vec3 ax[3]={{he.x,0,0},{0,he.y,0},{0,0,he.z}};
-        // In local box space (no rotation), clamp
-        float cx=d.x; if(cx<-he.x)cx=-he.x; else if(cx>he.x)cx=he.x;
-        float cy=d.y; if(cy<-he.y)cy=-he.y; else if(cy>he.y)cy=he.y;
-        float cz=d.z; if(cz<-he.z)cz=-he.z; else if(cz>he.z)cz=he.z;
-        closest.x=bx.position.x+cx; closest.y=bx.position.y+cy; closest.z=bx.position.z+cz;
-        // Check distance
-        Vec3 ds={s.position.x-closest.x, s.position.y-closest.y, s.position.z-closest.z};
-        float dsq=ds.x*ds.x+ds.y*ds.y+ds.z*ds.z;
+        // Transform sphere center to box local space
+        Vec3 world_d = {s.position.x-bx.position.x, s.position.y-bx.position.y, s.position.z-bx.position.z};
+        Vec3 local_center;
+        // Handle box rotation
+        f32 qx=bx.rotation.x, qy=bx.rotation.y, qz=bx.rotation.z, qw=bx.rotation.w;
+        if(qx!=0||qy!=0||qz!=0){
+            RotMat rm = quat_to_rot_mat(qx,qy,qz,qw);
+            local_center = rotate_world_to_local(rm, world_d);
+        }else{
+            local_center = world_d;
+        }
+        // Clamp to box extents
+        float cx=local_center.x; if(cx<-he.x)cx=-he.x; else if(cx>he.x)cx=he.x;
+        float cy=local_center.y; if(cy<-he.y)cy=-he.y; else if(cy>he.y)cy=he.y;
+        float cz=local_center.z; if(cz<-he.z)cz=-he.z; else if(cz>he.z)cz=he.z;
+        Vec3 local_closest{cx, cy, cz};
+        // Check distance in local space
+        Vec3 local_delta = {local_center.x-local_closest.x, local_center.y-local_closest.y, local_center.z-local_closest.z};
+        float dsq=local_delta.x*local_delta.x+local_delta.y*local_delta.y+local_delta.z*local_delta.z;
         if(dsq < r*r && dsq > 0.000001f){
             float dist=std::sqrt(dsq);
+            Vec3 local_normal = {local_delta.x/dist, local_delta.y/dist, local_delta.z/dist};
+            // Transform normal back to world space
+            Vec3 world_normal;
+            if(qx!=0||qy!=0||qz!=0){
+                RotMat rm = quat_to_rot_mat(qx,qy,qz,qw);
+                world_normal = rotate_local_to_world(rm, local_normal, {0,0,0});
+            }else{
+                world_normal = local_normal;
+            }
+            // Compute world-space closest point
+            Vec3 world_closest;
+            if(qx!=0||qy!=0||qz!=0){
+                RotMat rm = quat_to_rot_mat(qx,qy,qz,qw);
+                world_closest = rotate_local_to_world(rm, local_closest, bx.position);
+            }else{
+                world_closest = {bx.position.x+cx, bx.position.y+cy, bx.position.z+cz};
+            }
             ContactPoint cp;
-            cp.normal={ds.x/dist, ds.y/dist, ds.z/dist};
-            cp.penetration=r-dist;
-            cp.position={closest.x, closest.y, closest.z};
+            cp.normal = world_normal;
+            cp.penetration = r-dist;
+            cp.position = world_closest;
             m.add_contact(cp);
             return true;
         }
