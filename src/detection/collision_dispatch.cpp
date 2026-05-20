@@ -344,10 +344,25 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         auto supp_b = make_support(tb, b.shape_specific_data, b.position, b.rotation);
         GjkDetector::ShapeData sda{supp_a}, sdb{supp_b};
         auto gjk_result = gjk_.intersect(sda, a.position, a.rotation, sdb, b.position, b.rotation);
-        if (gjk_result.intersecting && gjk_result.simplex.size() >= 4) {
-            auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
+        if (gjk_result.intersecting) {
             m.body_a = 0; m.body_b = 0;
-            for (auto& cp : epa_result.points) m.add_contact(cp);
+            if (gjk_result.simplex.size() >= 4) {
+                auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
+                for (auto& cp : epa_result.points) m.add_contact(cp);
+            } else {
+                // Simplex too small for EPA — use closest points as penetration
+                Vec3 delta = {gjk_result.closest_b.x - gjk_result.closest_a.x,
+                              gjk_result.closest_b.y - gjk_result.closest_a.y,
+                              gjk_result.closest_b.z - gjk_result.closest_a.z};
+                f32 dist = std::sqrt(delta.x*delta.x + delta.y*delta.y + delta.z*delta.z);
+                if (dist > 0.0001f) {
+                    ContactPoint cp;
+                    cp.normal = {delta.x/dist, delta.y/dist, delta.z/dist};
+                    cp.penetration = dist;
+                    cp.position = {gjk_result.closest_a.x, gjk_result.closest_a.y, gjk_result.closest_a.z};
+                    m.add_contact(cp);
+                }
+            }
         }
     }else{
         // Generic fallback: GJK+EPA for any shape combination
@@ -355,10 +370,24 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         auto supp_b = make_support(tb, b.shape_specific_data, b.position, b.rotation);
         GjkDetector::ShapeData sda{supp_a}, sdb{supp_b};
         auto gjk_result = gjk_.intersect(sda, a.position, a.rotation, sdb, b.position, b.rotation);
-        if (gjk_result.intersecting && gjk_result.simplex.size() >= 4) {
-            auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
+        if (gjk_result.intersecting) {
             m.body_a = 0; m.body_b = 0;
-            for (auto& cp : epa_result.points) m.add_contact(cp);
+            if (gjk_result.simplex.size() >= 4) {
+                auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
+                for (auto& cp : epa_result.points) m.add_contact(cp);
+            } else {
+                Vec3 delta = {gjk_result.closest_b.x - gjk_result.closest_a.x,
+                              gjk_result.closest_b.y - gjk_result.closest_a.y,
+                              gjk_result.closest_b.z - gjk_result.closest_a.z};
+                f32 dist = std::sqrt(delta.x*delta.x + delta.y*delta.y + delta.z*delta.z);
+                if (dist > 0.0001f) {
+                    ContactPoint cp;
+                    cp.normal = {delta.x/dist, delta.y/dist, delta.z/dist};
+                    cp.penetration = dist;
+                    cp.position = {gjk_result.closest_a.x, gjk_result.closest_a.y, gjk_result.closest_a.z};
+                    m.add_contact(cp);
+                }
+            }
         }
     }
     return m;
