@@ -22,6 +22,7 @@ private:
 
     void solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt);
     void apply_bounce(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt);
+    void apply_friction(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt);
 };
 
 } // namespace okn::physics

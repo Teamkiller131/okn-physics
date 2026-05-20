@@ -60,6 +60,22 @@ auto PhysicsWorld::body_count() const -> usize {
     return bodies_.size() - free_ids_.size();
 }
 
+auto PhysicsWorld::compute_energy() const -> f32 {
+    f32 total = 0;
+    for (auto& body : bodies_) {
+        if (body.type != BodyType::kDynamic) continue;
+        // Translational KE
+        Vec3 v = body.linear_velocity;
+        total += 0.5f * body.mass * (v.x*v.x + v.y*v.y + v.z*v.z);
+        // Rotational KE
+        Vec3 w = body.angular_velocity;
+        total += 0.5f * (body.inertia_tensor.x*w.x*w.x + body.inertia_tensor.y*w.y*w.y + body.inertia_tensor.z*w.z*w.z);
+        // Gravitational PE
+        total += body.mass * 9.81f * body.position.y;
+    }
+    return total;
+}
+
 void PhysicsWorld::broadphase_step(std::vector<std::pair<u32, u32>>& pairs) {
     broadphase_.clear();
     for (auto& body : bodies_) {

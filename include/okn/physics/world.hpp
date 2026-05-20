@@ -25,6 +25,9 @@ public:
     void set_gravity(const Vec3& g) { gravity_ = g; }
     auto body_count() const -> usize;
 
+    // Energy: KE(translational) + KE(rotational) + PE(gravitational)
+    [[nodiscard]] auto compute_energy() const -> f32;
+
 private:
     std::vector<RigidBody> bodies_;
     std::vector<u32> free_ids_;

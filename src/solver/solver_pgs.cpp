@@ -19,35 +19,39 @@ void PgsSolver::solve(const std::vector<RigidBody*>& island,
         }
     }
 
-    // ── Phase 1: Bounce (one-shot, not iterative) ──────────
-    // Apply restitution ONCE per contact using pre-solve velocity.
-    // This prevents multiple contacts from absorbing each other's bounce.
+    // ── Phase 1: Bounce (one-shot per contact) ───────────
     for (auto* manifold : island_contacts) {
-        RigidBody* body_a = nullptr;
-        RigidBody* body_b = nullptr;
-        for (auto* body : island) {
-            if (body->body_id == manifold->body_a) body_a = body;
-            if (body->body_id == manifold->body_b) body_b = body;
+        RigidBody* ba = nullptr; RigidBody* bb = nullptr;
+        for (auto* b : island) {
+            if (b->body_id == manifold->body_a) ba = b;
+            if (b->body_id == manifold->body_b) bb = b;
         }
-        if (!body_a || !body_b) continue;
-        for (auto& cp : manifold->points) {
-            apply_bounce(cp, *body_a, *body_b, dt);
-        }
+        if (!ba || !bb) continue;
+        for (auto& cp : manifold->points) apply_bounce(cp, *ba, *bb, dt);
     }
 
-    // ── Phase 2: PGS iterations (bias + friction only) ──────
-    for (u32 iteration = 0; iteration < config_.iterations; ++iteration) {
+    // ── Phase 2: Friction (one-shot per contact) ─────────
+    // Also outside PGS loop — applied once with proper Coulomb cap.
+    for (auto* manifold : island_contacts) {
+        RigidBody* ba = nullptr; RigidBody* bb = nullptr;
+        for (auto* b : island) {
+            if (b->body_id == manifold->body_a) ba = b;
+            if (b->body_id == manifold->body_b) bb = b;
+        }
+        if (!ba || !bb) continue;
+        for (auto& cp : manifold->points) apply_friction(cp, *ba, *bb, dt);
+    }
+
+    // ── Phase 3: PGS iterations (bias only) ──────────────
+    for (u32 iter = 0; iter < config_.iterations; ++iter) {
         for (auto* manifold : island_contacts) {
-            RigidBody* body_a = nullptr;
-            RigidBody* body_b = nullptr;
-            for (auto* body : island) {
-                if (body->body_id == manifold->body_a) body_a = body;
-                if (body->body_id == manifold->body_b) body_b = body;
+            RigidBody* ba = nullptr; RigidBody* bb = nullptr;
+            for (auto* b : island) {
+                if (b->body_id == manifold->body_a) ba = b;
+                if (b->body_id == manifold->body_b) bb = b;
             }
-            if (!body_a || !body_b) continue;
-            for (auto& cp : manifold->points) {
-                solve_contact(cp, *body_a, *body_b, dt);
-            }
+            if (!ba || !bb) continue;
+            for (auto& cp : manifold->points) solve_contact(cp, *ba, *bb, dt);
         }
     }
 }
@@ -55,177 +59,133 @@ void PgsSolver::solve(const std::vector<RigidBody*>& island,
 void PgsSolver::apply_bounce(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt) {
     (void)dt;
     if (a.type == BodyType::kStatic && b.type == BodyType::kStatic) return;
+    f32 rest = a.material.restitution * b.material.restitution;
+    if (rest < 0.001f) return;
 
-    f32 restitution = a.material.restitution * b.material.restitution;
-    if (restitution < 0.001f) return;
-
-    Vec3 r_a = {cp.position.x - a.position.x, cp.position.y - a.position.y, cp.position.z - a.position.z};
-    Vec3 r_b = {cp.position.x - b.position.x, cp.position.y - b.position.y, cp.position.z - b.position.z};
-    Vec3 vel_a = a.linear_velocity + Vec3::cross(a.angular_velocity, r_a);
-    Vec3 vel_b = b.linear_velocity + Vec3::cross(b.angular_velocity, r_b);
-    f32 vn = Vec3::dot({vel_b.x-vel_a.x, vel_b.y-vel_a.y, vel_b.z-vel_a.z}, cp.normal);
-
-    // Only bounce on significant impact
+    Vec3 ra = {cp.position.x-a.position.x, cp.position.y-a.position.y, cp.position.z-a.position.z};
+    Vec3 rb = {cp.position.x-b.position.x, cp.position.y-b.position.y, cp.position.z-b.position.z};
+    Vec3 va = a.linear_velocity + Vec3::cross(a.angular_velocity, ra);
+    Vec3 vb = b.linear_velocity + Vec3::cross(b.angular_velocity, rb);
+    f32 vn = Vec3::dot({vb.x-va.x, vb.y-va.y, vb.z-va.z}, cp.normal);
     if (vn >= -1.0f) return;
 
-    Vec3 normal = cp.normal;
-    f32 inv_a = (a.type == BodyType::kStatic) ? 0.0f : a.inv_mass;
-    f32 inv_b = (b.type == BodyType::kStatic) ? 0.0f : b.inv_mass;
-    f32 inv_sum = inv_a + inv_b;
-    if (inv_sum <= 0.0f) return;
+    Vec3 n = cp.normal;
+    f32 ia = (a.type==BodyType::kStatic)?0:a.inv_mass, ib = (b.type==BodyType::kStatic)?0:b.inv_mass;
+    f32 isum = ia+ib; if(isum<=0)return;
+    Vec3 ca=Vec3::cross(ra,n), cb=Vec3::cross(rb,n);
+    f32 ta = (a.type==BodyType::kStatic)?0:(a.inv_inertia_tensor.x*ca.x*ca.x+a.inv_inertia_tensor.y*ca.y*ca.y+a.inv_inertia_tensor.z*ca.z*ca.z);
+    f32 tb = (b.type==BodyType::kStatic)?0:(b.inv_inertia_tensor.x*cb.x*cb.x+b.inv_inertia_tensor.y*cb.y*cb.y+b.inv_inertia_tensor.z*cb.z*cb.z);
+    f32 den = isum+ta+tb; if(den<=0)return;
 
-    Vec3 cross_a = Vec3::cross(r_a, normal);
-    Vec3 cross_b = Vec3::cross(r_b, normal);
-    f32 ta = (a.type == BodyType::kStatic) ? 0.0f : (a.inv_inertia_tensor.x*cross_a.x*cross_a.x + a.inv_inertia_tensor.y*cross_a.y*cross_a.y + a.inv_inertia_tensor.z*cross_a.z*cross_a.z);
-    f32 tb = (b.type == BodyType::kStatic) ? 0.0f : (b.inv_inertia_tensor.x*cross_b.x*cross_b.x + b.inv_inertia_tensor.y*cross_b.y*cross_b.y + b.inv_inertia_tensor.z*cross_b.z*cross_b.z);
-    f32 denom = inv_sum + ta + tb;
-    if (denom <= 0.0f) return;
+    f32 j = -(1.0f+rest)*vn/den;
+    Vec3 imp = {n.x*j, n.y*j, n.z*j};
+    if(a.type!=BodyType::kStatic){
+        a.linear_velocity.x-=imp.x*a.inv_mass;a.linear_velocity.y-=imp.y*a.inv_mass;a.linear_velocity.z-=imp.z*a.inv_mass;
+        Vec3 aa=Vec3::cross(ra,imp);a.angular_velocity.x-=a.inv_inertia_tensor.x*aa.x;a.angular_velocity.y-=a.inv_inertia_tensor.y*aa.y;a.angular_velocity.z-=a.inv_inertia_tensor.z*aa.z;
+    }
+    if(b.type!=BodyType::kStatic){
+        b.linear_velocity.x+=imp.x*b.inv_mass;b.linear_velocity.y+=imp.y*b.inv_mass;b.linear_velocity.z+=imp.z*b.inv_mass;
+        Vec3 ab=Vec3::cross(rb,imp);b.angular_velocity.x+=b.inv_inertia_tensor.x*ab.x;b.angular_velocity.y+=b.inv_inertia_tensor.y*ab.y;b.angular_velocity.z+=b.inv_inertia_tensor.z*ab.z;
+    }
+}
 
-    // One-shot bounce impulse: reverse velocity with restitution
-    f32 j = -(1.0f + restitution) * vn / denom;
+void PgsSolver::apply_friction(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt) {
+    (void)dt;
+    if (a.type == BodyType::kStatic && b.type == BodyType::kStatic) return;
+    // Only apply friction when there's normal support force (accumulated from previous frame)
+    if (cp.accumulated_normal_impulse <= 0.0001f) return;
 
-    Vec3 impulse = {normal.x * j, normal.y * j, normal.z * j};
+    Vec3 ra = {cp.position.x-a.position.x, cp.position.y-a.position.y, cp.position.z-a.position.z};
+    Vec3 rb = {cp.position.x-b.position.x, cp.position.y-b.position.y, cp.position.z-b.position.z};
+    Vec3 va = a.linear_velocity + Vec3::cross(a.angular_velocity, ra);
+    Vec3 vb = b.linear_velocity + Vec3::cross(b.angular_velocity, rb);
+    Vec3 rv = {vb.x-va.x, vb.y-va.y, vb.z-va.z};
+
+    Vec3 n = cp.normal;
+    f32 vn = Vec3::dot(rv, n);
+    // Tangential velocity at contact
+    Vec3 tv = {rv.x-vn*n.x, rv.y-vn*n.y, rv.z-vn*n.z};
+    f32 tl = std::sqrt(tv.x*tv.x+tv.y*tv.y+tv.z*tv.z);
+    if (tl < 0.0001f) return;
+
+    Vec3 td = {tv.x/tl, tv.y/tl, tv.z/tl};
+    f32 ia = (a.type==BodyType::kStatic)?0:a.inv_mass, ib = (b.type==BodyType::kStatic)?0:b.inv_mass;
+    f32 isum = ia+ib; if(isum<=0)return;
+
+    Vec3 cta=Vec3::cross(ra,td), ctb=Vec3::cross(rb,td);
+    f32 tta = (a.type==BodyType::kStatic)?0:(a.inv_inertia_tensor.x*cta.x*cta.x+a.inv_inertia_tensor.y*cta.y*cta.y+a.inv_inertia_tensor.z*cta.z*cta.z);
+    f32 ttb = (b.type==BodyType::kStatic)?0:(b.inv_inertia_tensor.x*ctb.x*ctb.x+b.inv_inertia_tensor.y*ctb.y*ctb.y+b.inv_inertia_tensor.z*ctb.z*ctb.z);
+    f32 dent = isum+tta+ttb; if(dent<=0)return;
+
+    f32 jt = -tl / dent;
+    // Coulomb cap: |friction| <= mu * normal_force
+    f32 mu = a.material.friction * b.material.friction;
+    f32 jt_max = mu * cp.accumulated_normal_impulse;
+    if (jt > jt_max) jt = jt_max;
+    if (jt < -jt_max) jt = -jt_max;
+
+    Vec3 fi = {td.x*jt, td.y*jt, td.z*jt}; // tangential only, no normal component
     if (a.type != BodyType::kStatic) {
-        a.linear_velocity.x -= impulse.x * a.inv_mass;
-        a.linear_velocity.y -= impulse.y * a.inv_mass;
-        a.linear_velocity.z -= impulse.z * a.inv_mass;
-        Vec3 aa = Vec3::cross(r_a, impulse);
-        a.angular_velocity.x -= a.inv_inertia_tensor.x * aa.x;
-        a.angular_velocity.y -= a.inv_inertia_tensor.y * aa.y;
-        a.angular_velocity.z -= a.inv_inertia_tensor.z * aa.z;
+        a.linear_velocity.x -= fi.x*a.inv_mass;
+        a.linear_velocity.y -= fi.y*a.inv_mass;
+        a.linear_velocity.z -= fi.z*a.inv_mass;
+        Vec3 fa = Vec3::cross(ra, fi);
+        a.angular_velocity.x -= a.inv_inertia_tensor.x*fa.x;
+        a.angular_velocity.y -= a.inv_inertia_tensor.y*fa.y;
+        a.angular_velocity.z -= a.inv_inertia_tensor.z*fa.z;
     }
     if (b.type != BodyType::kStatic) {
-        b.linear_velocity.x += impulse.x * b.inv_mass;
-        b.linear_velocity.y += impulse.y * b.inv_mass;
-        b.linear_velocity.z += impulse.z * b.inv_mass;
-        Vec3 ab = Vec3::cross(r_b, impulse);
-        b.angular_velocity.x += b.inv_inertia_tensor.x * ab.x;
-        b.angular_velocity.y += b.inv_inertia_tensor.y * ab.y;
-        b.angular_velocity.z += b.inv_inertia_tensor.z * ab.z;
+        b.linear_velocity.x += fi.x*b.inv_mass;
+        b.linear_velocity.y += fi.y*b.inv_mass;
+        b.linear_velocity.z += fi.z*b.inv_mass;
+        Vec3 fb = Vec3::cross(rb, fi);
+        b.angular_velocity.x += b.inv_inertia_tensor.x*fb.x;
+        b.angular_velocity.y += b.inv_inertia_tensor.y*fb.y;
+        b.angular_velocity.z += b.inv_inertia_tensor.z*fb.z;
     }
 }
 
 void PgsSolver::solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt) {
+    // Bias only — bounce and friction handled in separate phases
     if (a.type == BodyType::kStatic && b.type == BodyType::kStatic) return;
 
-    Vec3 r_a = {cp.position.x - a.position.x, cp.position.y - a.position.y, cp.position.z - a.position.z};
-    Vec3 r_b = {cp.position.x - b.position.x, cp.position.y - b.position.y, cp.position.z - b.position.z};
+    Vec3 ra = {cp.position.x-a.position.x, cp.position.y-a.position.y, cp.position.z-a.position.z};
+    Vec3 rb = {cp.position.x-b.position.x, cp.position.y-b.position.y, cp.position.z-b.position.z};
+    Vec3 va = a.linear_velocity + Vec3::cross(a.angular_velocity, ra);
+    Vec3 vb = b.linear_velocity + Vec3::cross(b.angular_velocity, rb);
+    Vec3 rv = {vb.x-va.x, vb.y-va.y, vb.z-va.z};
+    f32 vn = Vec3::dot(rv, cp.normal);
+    Vec3 n = cp.normal;
 
-    Vec3 vel_a = a.linear_velocity + Vec3::cross(a.angular_velocity, r_a);
-    Vec3 vel_b = b.linear_velocity + Vec3::cross(b.angular_velocity, r_b);
-    Vec3 relative_vel = {vel_b.x - vel_a.x, vel_b.y - vel_a.y, vel_b.z - vel_a.z};
+    f32 ia = (a.type==BodyType::kStatic)?0:a.inv_mass, ib = (b.type==BodyType::kStatic)?0:b.inv_mass;
+    f32 isum = ia+ib; if(isum<=0)return;
+    Vec3 ca=Vec3::cross(ra,n), cb=Vec3::cross(rb,n);
+    f32 ta = (a.type==BodyType::kStatic)?0:(a.inv_inertia_tensor.x*ca.x*ca.x+a.inv_inertia_tensor.y*ca.y*ca.y+a.inv_inertia_tensor.z*ca.z*ca.z);
+    f32 tb = (b.type==BodyType::kStatic)?0:(b.inv_inertia_tensor.x*cb.x*cb.x+b.inv_inertia_tensor.y*cb.y*cb.y+b.inv_inertia_tensor.z*cb.z*cb.z);
+    f32 den = isum+ta+tb; if(den<=0)return;
 
-    f32 vn = Vec3::dot(relative_vel, cp.normal);
-    Vec3 normal = cp.normal;
-
-    f32 inv_a = (a.type == BodyType::kStatic) ? 0.0f : a.inv_mass;
-    f32 inv_b = (b.type == BodyType::kStatic) ? 0.0f : b.inv_mass;
-    f32 inv_mass_sum = inv_a + inv_b;
-    if (inv_mass_sum <= 0.0f) return;
-
-    Vec3 cross_a = Vec3::cross(r_a, normal);
-    Vec3 cross_b = Vec3::cross(r_b, normal);
-    f32 term_a = (a.type == BodyType::kStatic) ? 0.0f :
-        (a.inv_inertia_tensor.x * cross_a.x * cross_a.x +
-         a.inv_inertia_tensor.y * cross_a.y * cross_a.y +
-         a.inv_inertia_tensor.z * cross_a.z * cross_a.z);
-    f32 term_b = (b.type == BodyType::kStatic) ? 0.0f :
-        (b.inv_inertia_tensor.x * cross_b.x * cross_b.x +
-         b.inv_inertia_tensor.y * cross_b.y * cross_b.y +
-         b.inv_inertia_tensor.z * cross_b.z * cross_b.z);
-    f32 denom = inv_mass_sum + term_a + term_b;
-    if (denom <= 0.0f) return;
-
-    // Bias for penetration correction (velocity-level, no bounce)
     f32 excess = cp.penetration - config_.slop;
-    f32 bias = 0.0f;
-    if (excess > 0.0f) {
-        bias = config_.baumgarte * excess / dt;
-        if (bias > 6.0f) bias = 6.0f;
+    f32 bias = 0;
+    if (excess > 0) { bias = config_.baumgarte*excess/dt; if(bias>6)bias=6; }
+    if (vn >= 0 && excess <= 0) return;
+    f32 target = bias;
+    f32 need = target - vn;
+    if (need <= 0) return;
+
+    f32 j = need/den;
+    f32 old = cp.accumulated_normal_impulse;
+    cp.accumulated_normal_impulse = std::max(0.0f, old+j);
+    j = cp.accumulated_normal_impulse - old;
+    if (j <= 0) return;
+
+    Vec3 imp = {n.x*j, n.y*j, n.z*j};
+    if(a.type!=BodyType::kStatic){
+        a.linear_velocity.x-=imp.x*a.inv_mass;a.linear_velocity.y-=imp.y*a.inv_mass;a.linear_velocity.z-=imp.z*a.inv_mass;
+        Vec3 aa=Vec3::cross(ra,imp);a.angular_velocity.x-=a.inv_inertia_tensor.x*aa.x;a.angular_velocity.y-=a.inv_inertia_tensor.y*aa.y;a.angular_velocity.z-=a.inv_inertia_tensor.z*aa.z;
     }
-
-    // Never skip if approaching or penetrating
-    if (vn >= 0.0f && excess <= 0.0f) return;
-
-    f32 target_vn = bias; // only correct penetration, no restitution here
-    f32 needed_dv = target_vn - vn;
-    if (needed_dv <= 0.0f) return;
-
-    f32 j = needed_dv / denom;
-
-    f32 old_j = cp.accumulated_normal_impulse;
-    cp.accumulated_normal_impulse = std::max(0.0f, old_j + j);
-    j = cp.accumulated_normal_impulse - old_j;
-
-    if (j <= 0.0f) return;
-
-    Vec3 impulse = {normal.x * j, normal.y * j, normal.z * j};
-
-    if (a.type != BodyType::kStatic) {
-        a.linear_velocity.x -= impulse.x * a.inv_mass;
-        a.linear_velocity.y -= impulse.y * a.inv_mass;
-        a.linear_velocity.z -= impulse.z * a.inv_mass;
-        Vec3 ang_a = Vec3::cross(r_a, impulse);
-        a.angular_velocity.x -= a.inv_inertia_tensor.x * ang_a.x;
-        a.angular_velocity.y -= a.inv_inertia_tensor.y * ang_a.y;
-        a.angular_velocity.z -= a.inv_inertia_tensor.z * ang_a.z;
-    }
-    if (b.type != BodyType::kStatic) {
-        b.linear_velocity.x += impulse.x * b.inv_mass;
-        b.linear_velocity.y += impulse.y * b.inv_mass;
-        b.linear_velocity.z += impulse.z * b.inv_mass;
-        Vec3 ang_b = Vec3::cross(r_b, impulse);
-        b.angular_velocity.x += b.inv_inertia_tensor.x * ang_b.x;
-        b.angular_velocity.y += b.inv_inertia_tensor.y * ang_b.y;
-        b.angular_velocity.z += b.inv_inertia_tensor.z * ang_b.z;
-    }
-
-    // ── Friction ───────────────────────────────────────────
-    vel_a = a.linear_velocity + Vec3::cross(a.angular_velocity, r_a);
-    vel_b = b.linear_velocity + Vec3::cross(b.angular_velocity, r_b);
-    relative_vel = {vel_b.x - vel_a.x, vel_b.y - vel_a.y, vel_b.z - vel_a.z};
-
-    f32 vt_n = Vec3::dot(relative_vel, normal);
-    Vec3 tangent_vel = {relative_vel.x - vt_n * normal.x,
-                        relative_vel.y - vt_n * normal.y,
-                        relative_vel.z - vt_n * normal.z};
-    f32 vt_len = std::sqrt(tangent_vel.x*tangent_vel.x + tangent_vel.y*tangent_vel.y + tangent_vel.z*tangent_vel.z);
-    if (vt_len > 0.0001f) {
-        Vec3 tangent_dir = {tangent_vel.x/vt_len, tangent_vel.y/vt_len, tangent_vel.z/vt_len};
-        Vec3 cross_ta = Vec3::cross(r_a, tangent_dir);
-        Vec3 cross_tb = Vec3::cross(r_b, tangent_dir);
-        f32 tta = (a.type == BodyType::kStatic) ? 0.0f : (a.inv_inertia_tensor.x*cross_ta.x*cross_ta.x + a.inv_inertia_tensor.y*cross_ta.y*cross_ta.y + a.inv_inertia_tensor.z*cross_ta.z*cross_ta.z);
-        f32 ttb = (b.type == BodyType::kStatic) ? 0.0f : (b.inv_inertia_tensor.x*cross_tb.x*cross_tb.x + b.inv_inertia_tensor.y*cross_tb.y*cross_tb.y + b.inv_inertia_tensor.z*cross_tb.z*cross_tb.z);
-        f32 denom_t = inv_mass_sum + tta + ttb;
-        if (denom_t > 0.0f) {
-            f32 jt = -vt_len / denom_t;
-            // Coulomb limit: |friction| <= mu * accumulated_normal
-            f32 mu = a.material.friction * b.material.friction;
-            f32 jt_max = mu * cp.accumulated_normal_impulse;
-            // Also limit per-step friction to prevent spin→linear launch
-            if (jt_max > 0.5f) jt_max = 0.5f;
-            if (jt > jt_max) jt = jt_max;
-            if (jt < -jt_max) jt = -jt_max;
-            Vec3 fi = {tangent_dir.x*jt, tangent_dir.y*jt, tangent_dir.z*jt};
-            if (a.type != BodyType::kStatic) {
-                a.linear_velocity.x -= fi.x * a.inv_mass;
-                a.linear_velocity.y -= fi.y * a.inv_mass;
-                a.linear_velocity.z -= fi.z * a.inv_mass;
-                Vec3 fa = Vec3::cross(r_a, fi);
-                a.angular_velocity.x -= a.inv_inertia_tensor.x * fa.x;
-                a.angular_velocity.y -= a.inv_inertia_tensor.y * fa.y;
-                a.angular_velocity.z -= a.inv_inertia_tensor.z * fa.z;
-            }
-            if (b.type != BodyType::kStatic) {
-                b.linear_velocity.x += fi.x * b.inv_mass;
-                b.linear_velocity.y += fi.y * b.inv_mass;
-                b.linear_velocity.z += fi.z * b.inv_mass;
-                Vec3 fb = Vec3::cross(r_b, fi);
-                b.angular_velocity.x += b.inv_inertia_tensor.x * fb.x;
-                b.angular_velocity.y += b.inv_inertia_tensor.y * fb.y;
-                b.angular_velocity.z += b.inv_inertia_tensor.z * fb.z;
-            }
-        }
+    if(b.type!=BodyType::kStatic){
+        b.linear_velocity.x+=imp.x*b.inv_mass;b.linear_velocity.y+=imp.y*b.inv_mass;b.linear_velocity.z+=imp.z*b.inv_mass;
+        Vec3 ab=Vec3::cross(rb,imp);b.angular_velocity.x+=b.inv_inertia_tensor.x*ab.x;b.angular_velocity.y+=b.inv_inertia_tensor.y*ab.y;b.angular_velocity.z+=b.inv_inertia_tensor.z*ab.z;
     }
 }
 
