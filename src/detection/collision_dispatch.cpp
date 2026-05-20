@@ -4,6 +4,9 @@
 #include <okn/physics/shapes/box.hpp>
 #include <okn/physics/shapes/capsule.hpp>
 #include <okn/physics/shapes/hull.hpp>
+#include <okn/physics/shapes/cylinder.hpp>
+#include <okn/physics/shapes/cone.hpp>
+#include <okn/physics/shapes/mesh.hpp>
 #include <cmath>
 #include <algorithm>
 #include <limits>
@@ -347,19 +350,15 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
             for (auto& cp : epa_result.points) m.add_contact(cp);
         }
     }else{
-        // Generic fallback: sphere-ray based
-        f32 ar = (ca_r>=0)?ca_r:(is_capsule(ta,a.shape_specific_data)?(static_cast<const Capsule*>(a.shape_specific_data)->radius()+static_cast<const Capsule*>(a.shape_specific_data)->half_height()):0.5f);
-        f32 br2 = (cb_r>=0)?cb_r:(is_capsule(tb,b.shape_specific_data)?(static_cast<const Capsule*>(b.shape_specific_data)->radius()+static_cast<const Capsule*>(b.shape_specific_data)->half_height()):0.5f);
-        Vec3 d2={a.position.x-b.position.x,a.position.y-b.position.y,a.position.z-b.position.z};
-        f32 dsq2=d2.x*d2.x+d2.y*d2.y+d2.z*d2.z;
-        f32 sr2=ar+br2;
-        if(dsq2<sr2*sr2&&dsq2>0.000001f){
-            f32 dist2=std::sqrt(dsq2);
-            ContactPoint cp;
-            cp.normal={d2.x/dist2,d2.y/dist2,d2.z/dist2};
-            cp.penetration=sr2-dist2;
-            cp.position={a.position.x-cp.normal.x*ar,a.position.y-cp.normal.y*ar,a.position.z-cp.normal.z*ar};
-            m.add_contact(cp);
+        // Generic fallback: GJK+EPA for any shape combination
+        auto supp_a = make_support(ta, a.shape_specific_data, a.position, a.rotation);
+        auto supp_b = make_support(tb, b.shape_specific_data, b.position, b.rotation);
+        GjkDetector::ShapeData sda{supp_a}, sdb{supp_b};
+        auto gjk_result = gjk_.intersect(sda, a.position, a.rotation, sdb, b.position, b.rotation);
+        if (gjk_result.intersecting && gjk_result.simplex.size() >= 4) {
+            auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
+            m.body_a = 0; m.body_b = 0;
+            for (auto& cp : epa_result.points) m.add_contact(cp);
         }
     }
     return m;
@@ -414,7 +413,78 @@ auto CollisionDispatch::make_support(ShapeType type, const void* data, const Vec
             return rotate_local_to_world(rm, best, pos);
         };
     }
+    case ShapeType::kCylinder: {
+        const auto* c = static_cast<const Cylinder*>(data);
+        if (!c) return [pos](const Vec3&) { return pos; };
+        f32 r = c->radius(), hh = c->half_height();
+        f32 qx=rot.x,qy=rot.y,qz=rot.z,qw=rot.w;
+        RotMat rm = quat_to_rot_mat(qx, qy, qz, qw);
+        return [pos, r, hh, rm](const Vec3& world_dir) -> Vec3 {
+            Vec3 ld = rotate_world_to_local(rm, world_dir);
+            // Radial component in XZ plane
+            f32 rx = ld.x, rz = ld.z;
+            f32 rlen = std::sqrt(rx*rx + rz*rz);
+            Vec3 sp(0, (ld.y > 0) ? hh : -hh, 0);
+            if (rlen > 1e-10f) { sp.x += rx / rlen * r; sp.z += rz / rlen * r; }
+            return rotate_local_to_world(rm, sp, pos);
+        };
+    }
+    case ShapeType::kCone: {
+        const auto* c = static_cast<const Cone*>(data);
+        if (!c) return [pos](const Vec3&) { return pos; };
+        f32 r = c->radius(), hh = c->half_height();
+        f32 qx=rot.x,qy=rot.y,qz=rot.z,qw=rot.w;
+        RotMat rm = quat_to_rot_mat(qx, qy, qz, qw);
+        return [pos, r, hh, rm](const Vec3& world_dir) -> Vec3 {
+            Vec3 ld = rotate_world_to_local(rm, world_dir);
+            f32 rx = ld.x, rz = ld.z;
+            f32 rlen = std::sqrt(rx*rx + rz*rz);
+            // Cone tip at +hh, base radius at -hh
+            f32 t = (ld.y > 0) ? hh : -hh;
+            f32 rr = (ld.y > 0) ? 0.0f : r; // tip has radius 0, base has radius r
+            Vec3 sp(0, t, 0);
+            if (rlen > 1e-10f && rr > 0) { sp.x += rx / rlen * rr; sp.z += rz / rlen * rr; }
+            return rotate_local_to_world(rm, sp, pos);
+        };
+    }
+    case ShapeType::kMesh: {
+        const auto* m = static_cast<const Mesh*>(data);
+        if (!m || m->vertices().empty()) return [pos](const Vec3&) { return pos; };
+        std::vector<Vec3> verts = m->vertices();
+        f32 qx=rot.x,qy=rot.y,qz=rot.z,qw=rot.w;
+        RotMat rm = quat_to_rot_mat(qx, qy, qz, qw);
+        return [pos, verts, rm](const Vec3& world_dir) -> Vec3 {
+            Vec3 ld = rotate_world_to_local(rm, world_dir);
+            f32 best_d = -1e30f; Vec3 best = verts[0];
+            for(auto& v:verts){ f32 d=v.x*ld.x+v.y*ld.y+v.z*ld.z; if(d>best_d){best_d=d;best=v;} }
+            return rotate_local_to_world(rm, best, pos);
+        };
+    }
+    case ShapeType::kHeightfield: {
+        // Heightfield: approximate as AABB box
+        const auto* hf = static_cast<const ICollisionShape*>(data);
+        if (!hf) return [pos](const Vec3&) { return pos; };
+        auto aabb = hf->aabb();
+        Vec3 he = {(aabb.max.x-aabb.min.x)*0.5f, (aabb.max.y-aabb.min.y)*0.5f, (aabb.max.z-aabb.min.z)*0.5f};
+        f32 qx=rot.x,qy=rot.y,qz=rot.z,qw=rot.w;
+        RotMat rm = quat_to_rot_mat(qx, qy, qz, qw);
+        return [pos, he, rm](const Vec3& world_dir) -> Vec3 {
+            Vec3 local_dir = rotate_world_to_local(rm, world_dir);
+            return rotate_local_to_world(rm, Vec3(local_dir.x>=0?he.x:-he.x, local_dir.y>=0?he.y:-he.y, local_dir.z>=0?he.z:-he.z), pos);
+        };
+    }
     default:
+        // Any unknown shape: use its AABB as a box approximation
+        if (data) {
+            auto* shape = static_cast<const ICollisionShape*>(data);
+            auto aabb2 = shape->aabb();
+            Vec3 he2 = {(aabb2.max.x-aabb2.min.x)*0.5f, (aabb2.max.y-aabb2.min.y)*0.5f, (aabb2.max.z-aabb2.min.z)*0.5f};
+            if (he2.x > 0 || he2.y > 0 || he2.z > 0) {
+                return [pos, he2](const Vec3& world_dir) -> Vec3 {
+                    return Vec3(pos.x+(world_dir.x>=0?he2.x:-he2.x), pos.y+(world_dir.y>=0?he2.y:-he2.y), pos.z+(world_dir.z>=0?he2.z:-he2.z));
+                };
+            }
+        }
         return [pos](const Vec3&) { return pos; };
     }
 }
