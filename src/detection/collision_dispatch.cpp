@@ -339,18 +339,19 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     }else if(ba && bb_){
         box_vs_box(a, b);
     }else if(ha || hb){
-        // Hull-involved collision: use GJK + EPA
+        // Hull-involved: try GJK+EPA first, fallback to bounding sphere
         auto supp_a = make_support(ta, a.shape_specific_data, a.position, a.rotation);
         auto supp_b = make_support(tb, b.shape_specific_data, b.position, b.rotation);
         GjkDetector::ShapeData sda{supp_a}, sdb{supp_b};
         auto gjk_result = gjk_.intersect(sda, a.position, a.rotation, sdb, b.position, b.rotation);
+        bool found = false;
         if (gjk_result.intersecting) {
             m.body_a = 0; m.body_b = 0;
             if (gjk_result.simplex.size() >= 4) {
                 auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
-                for (auto& cp : epa_result.points) m.add_contact(cp);
-            } else {
-                // Simplex too small for EPA — use closest points as penetration
+                for (auto& cp : epa_result.points) { m.add_contact(cp); found = true; }
+            } else if (gjk_result.simplex.size() >= 2) {
+                // Use simplex direction as penetration estimate
                 Vec3 delta = {gjk_result.closest_b.x - gjk_result.closest_a.x,
                               gjk_result.closest_b.y - gjk_result.closest_a.y,
                               gjk_result.closest_b.z - gjk_result.closest_a.z};
@@ -360,8 +361,33 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
                     cp.normal = {delta.x/dist, delta.y/dist, delta.z/dist};
                     cp.penetration = dist;
                     cp.position = {gjk_result.closest_a.x, gjk_result.closest_a.y, gjk_result.closest_a.z};
-                    m.add_contact(cp);
+                    m.add_contact(cp); found = true;
                 }
+            }
+        }
+        // Fallback: use shape AABB bounding sphere vs other shape
+        if (!found) {
+            // Compute bounding sphere radius from shape AABB
+            auto get_bs_radius = [](ShapeType /*t*/, const void* data) -> f32 {
+                if (!data) return 0.5f;
+                auto* s = static_cast<const ICollisionShape*>(data);
+                auto ab = s->aabb();
+                f32 hx = (ab.max.x-ab.min.x)*0.5f, hy = (ab.max.y-ab.min.y)*0.5f, hz = (ab.max.z-ab.min.z)*0.5f;
+                return std::sqrt(hx*hx + hy*hy + hz*hz);
+            };
+            f32 r_a = get_bs_radius(ta, a.shape_specific_data);
+            f32 r_b = get_bs_radius(tb, b.shape_specific_data);
+            // Simple sphere-sphere fallback
+            Vec3 d3 = {a.position.x-b.position.x, a.position.y-b.position.y, a.position.z-b.position.z};
+            f32 dsq3 = d3.x*d3.x+d3.y*d3.y+d3.z*d3.z;
+            f32 sr = r_a + r_b;
+            if (dsq3 < sr*sr && dsq3 > 0.000001f) {
+                f32 dist3 = std::sqrt(dsq3);
+                ContactPoint cp;
+                cp.normal = {d3.x/dist3, d3.y/dist3, d3.z/dist3};
+                cp.penetration = sr - dist3;
+                cp.position = {a.position.x-cp.normal.x*r_a, a.position.y-cp.normal.y*r_a, a.position.z-cp.normal.z*r_a};
+                m.add_contact(cp);
             }
         }
     }else{
