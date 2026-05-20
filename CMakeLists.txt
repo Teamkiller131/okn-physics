@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(BUILD_TESTS "Build tests" ON)
-option(BUILD_SAMPLES "Build samples" OFF)
+set(BUILD_SAMPLES ON)
 
 # Feature toggles (can be expanded as needed)
 option(OKN_PHYSICS_ENABLE_CCD "Enable CCD pipeline" ON)

@@ -1,5 +1,6 @@
 #include <okn/physics/world.hpp>
 #include <okn/physics/dynamics/integrator.hpp>
+#include <okn/physics/physics_types.hpp>
 
 namespace okn::physics {
 
@@ -76,14 +77,16 @@ void PhysicsWorld::narrowphase_step(const std::vector<std::pair<u32, u32>>& pair
         if (body_a->type == BodyType::kStatic && body_b->type == BodyType::kStatic) continue;
 
         CollisionShapeData sd_a;
-        sd_a.type = ShapeType::kNotSet;
         sd_a.position = body_a->position;
         sd_a.rotation = body_a->rotation;
+        auto* s_a = body_a->get_shape();
+        if (s_a) { sd_a.type = static_cast<ShapeType>(s_a->type_id()); sd_a.shape_specific_data = s_a; } else { sd_a.type = ShapeType::kNotSet; sd_a.shape_specific_data = nullptr; }
 
         CollisionShapeData sd_b;
-        sd_b.type = ShapeType::kNotSet;
         sd_b.position = body_b->position;
         sd_b.rotation = body_b->rotation;
+        auto* s_b = body_b->get_shape();
+        if (s_b) { sd_b.type = static_cast<ShapeType>(s_b->type_id()); sd_b.shape_specific_data = s_b; } else { sd_b.type = ShapeType::kNotSet; sd_b.shape_specific_data = nullptr; }
 
         auto manifold = collision_dispatch_.detect(sd_a, sd_b);
         manifold.body_a = body_a->body_id;

@@ -76,6 +76,11 @@ void RigidBody::set_shape(ICollisionShape* shape) {
 }
 
 auto RigidBody::world_aabb() const -> okn::math::Aabb {
+    if (shape_) {
+        auto sa = shape_->aabb();
+        return {okn::math::Vec3{sa.min.x+position.x, sa.min.y+position.y, sa.min.z+position.z},
+                okn::math::Vec3{sa.max.x+position.x, sa.max.y+position.y, sa.max.z+position.z}};
+    }
     okn::math::Vec3 half_extent(0.5f, 0.5f, 0.5f);
     return {position - half_extent, position + half_extent};
 }

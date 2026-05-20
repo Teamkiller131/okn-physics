@@ -35,6 +35,7 @@ public:
     void apply_force(const Vec3& force, const Vec3& point);
     void apply_impulse(const Vec3& impulse, const Vec3& point);
     void set_shape(ICollisionShape* shape);
+    [[nodiscard]] auto get_shape() const -> ICollisionShape* { return shape_; }
     [[nodiscard]] auto world_aabb() const -> okn::math::Aabb;
 
 private:
