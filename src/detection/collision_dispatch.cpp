@@ -152,31 +152,123 @@ auto CollisionDispatch::make_body_support(RigidBody* body) -> SupportFn {
 }
 
 auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const CollisionShapeData& b) -> ContactManifold {
-    // Simple AABB-based contact as fallback (GJK implementation needs more debugging)
     ContactManifold m;
     m.body_a = 0; m.body_b = 0;
 
-    // Get shapes
-    f32 ra = 0.5f, rb = 0.5f;
-    if (a.type == ShapeType::kSphere && a.shape_specific_data) {
-        ra = static_cast<const Sphere*>(a.shape_specific_data)->radius();
-    }
-    if (b.type == ShapeType::kSphere && b.shape_specific_data) {
-        rb = static_cast<const Sphere*>(b.shape_specific_data)->radius();
-    }
+    ShapeType ta = a.type, tb = b.type;
 
-    Vec3 delta = {a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z};
-    f32 dist_sq = delta.x*delta.x + delta.y*delta.y + delta.z*delta.z;
-    f32 sum_r = ra + rb;
+    // Helper: get sphere info
+    auto get_sphere = [](ShapeType t, const void* data) -> f32 {
+        if (t == ShapeType::kSphere && data) return static_cast<const Sphere*>(data)->radius();
+        return -1.0f;
+    };
+    // Helper: get box half extents
+    auto get_box = [](ShapeType t, const void* data) -> bool {
+        return t == ShapeType::kBox && data;
+    };
+    auto get_box_he = [](const void* data) -> Vec3 {
+        return static_cast<const Box*>(data)->half_extents();
+    };
 
-    if (dist_sq < sum_r * sum_r && dist_sq > 0.0001f) {
-        f32 dist = std::sqrt(dist_sq);
-        f32 penetration = sum_r - dist;
-        ContactPoint cp;
-        cp.position = {a.position.x - delta.x * ra / sum_r, a.position.y - delta.y * ra / sum_r, a.position.z - delta.z * ra / sum_r};
-        cp.normal = {delta.x / dist, delta.y / dist, delta.z / dist};
-        cp.penetration = penetration;
-        m.add_contact(cp);
+    f32 ra = get_sphere(ta, a.shape_specific_data);
+    f32 rb = get_sphere(tb, b.shape_specific_data);
+    bool ba = get_box(ta, a.shape_specific_data);
+    bool bb = get_box(tb, b.shape_specific_data);
+
+    auto add_sphere_sphere = [&](const Vec3& pa, f32 r1, const Vec3& pb, f32 r2) -> bool {
+        Vec3 d = {pa.x-pb.x, pa.y-pb.y, pa.z-pb.z};
+        f32 dsq = d.x*d.x+d.y*d.y+d.z*d.z;
+        f32 sr=r1+r2;
+        if(dsq < sr*sr && dsq > 0.000001f){
+            f32 dist=std::sqrt(dsq);
+            ContactPoint cp;
+            cp.normal={d.x/dist, d.y/dist, d.z/dist};
+            cp.penetration=sr-dist;
+            cp.position={pa.x-cp.normal.x*r1, pa.y-cp.normal.y*r1, pa.z-cp.normal.z*r1};
+            m.add_contact(cp);
+            return true;
+        }
+        return false;
+    };
+
+    auto sphere_vs_box = [&](const CollisionShapeData& s, const CollisionShapeData& bx) -> bool {
+        f32 r = s.type==ShapeType::kSphere&&s.shape_specific_data?static_cast<const Sphere*>(s.shape_specific_data)->radius():0.5f;
+        Vec3 he = static_cast<const Box*>(bx.shape_specific_data)->half_extents();
+        // Find closest point on box to sphere center
+        Vec3 d = {s.position.x-bx.position.x, s.position.y-bx.position.y, s.position.z-bx.position.z};
+        Vec3 closest = bx.position;
+        Vec3 ax[3]={{he.x,0,0},{0,he.y,0},{0,0,he.z}};
+        // In local box space (no rotation), clamp
+        float cx=d.x; if(cx<-he.x)cx=-he.x; else if(cx>he.x)cx=he.x;
+        float cy=d.y; if(cy<-he.y)cy=-he.y; else if(cy>he.y)cy=he.y;
+        float cz=d.z; if(cz<-he.z)cz=-he.z; else if(cz>he.z)cz=he.z;
+        closest.x=bx.position.x+cx; closest.y=bx.position.y+cy; closest.z=bx.position.z+cz;
+        // Check distance
+        Vec3 ds={s.position.x-closest.x, s.position.y-closest.y, s.position.z-closest.z};
+        float dsq=ds.x*ds.x+ds.y*ds.y+ds.z*ds.z;
+        if(dsq < r*r && dsq > 0.000001f){
+            float dist=std::sqrt(dsq);
+            ContactPoint cp;
+            cp.normal={ds.x/dist, ds.y/dist, ds.z/dist};
+            cp.penetration=r-dist;
+            cp.position={closest.x, closest.y, closest.z};
+            m.add_contact(cp);
+            return true;
+        }
+        return false;
+    };
+
+    auto box_vs_box = [&](const CollisionShapeData& ba, const CollisionShapeData& bb) -> bool {
+        Vec3 hea = static_cast<const Box*>(ba.shape_specific_data)->half_extents();
+        Vec3 heb = static_cast<const Box*>(bb.shape_specific_data)->half_extents();
+        Vec3 d = {ba.position.x-bb.position.x, ba.position.y-bb.position.y, ba.position.z-bb.position.z};
+        float ox=std::abs(d.x)-(hea.x+heb.x);
+        float oy=std::abs(d.y)-(hea.y+heb.y);
+        float oz=std::abs(d.z)-(hea.z+heb.z);
+        if(ox<0&&oy<0&&oz<0){
+            // Find axis with least penetration
+            float px=-ox, py=-oy, pz=-oz;
+            ContactPoint cp;
+            cp.penetration=std::min({px,py,pz});
+            if(cp.penetration==px){
+                cp.normal={d.x>0?1.0f:-1.0f,0,0};
+                cp.position={ba.position.x-(d.x>0?hea.x:-hea.x), ba.position.y, ba.position.z};
+            }else if(cp.penetration==py){
+                cp.normal={0,d.y>0?1.0f:-1.0f,0};
+                cp.position={ba.position.x, ba.position.y-(d.y>0?hea.y:-hea.y), ba.position.z};
+            }else{
+                cp.normal={0,0,d.z>0?1.0f:-1.0f};
+                cp.position={ba.position.x, ba.position.y, ba.position.z-(d.z>0?hea.z:-hea.z)};
+            }
+            m.add_contact(cp);
+            return true;
+        }
+        return false;
+    };
+
+    // Dispatch
+    if(ra>=0 && rb>=0){
+        add_sphere_sphere(a.position, ra, b.position, rb);
+    }else if(ra>=0 && bb){
+        sphere_vs_box(a, b);
+    }else if(ba && rb>=0){
+        sphere_vs_box(b, a);
+    }else if(ba && bb){
+        box_vs_box(a, b);
+    }else{
+        // Generic fallback: sphere-ray based
+        f32 ar = (ra>=0)?ra:0.5f, br2 = (rb>=0)?rb:0.5f;
+        Vec3 d2={a.position.x-b.position.x,a.position.y-b.position.y,a.position.z-b.position.z};
+        f32 dsq2=d2.x*d2.x+d2.y*d2.y+d2.z*d2.z;
+        f32 sr2=ar+br2;
+        if(dsq2<sr2*sr2&&dsq2>0.000001f){
+            f32 dist2=std::sqrt(dsq2);
+            ContactPoint cp;
+            cp.normal={d2.x/dist2,d2.y/dist2,d2.z/dist2};
+            cp.penetration=sr2-dist2;
+            cp.position={a.position.x-cp.normal.x*ar,a.position.y-cp.normal.y*ar,a.position.z-cp.normal.z*ar};
+            m.add_contact(cp);
+        }
     }
     return m;
 }
