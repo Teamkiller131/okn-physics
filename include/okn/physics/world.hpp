@@ -36,10 +36,13 @@ private:
     SleepManager sleep_mgr_;
 
     Vec3 gravity_{0.0f, -9.81f, 0.0f};
+    std::vector<ContactManifold> prev_contacts_;  // warm-start cache
 
     void broadphase_step(std::vector<std::pair<u32, u32>>& pairs);
     void narrowphase_step(const std::vector<std::pair<u32, u32>>& pairs,
                           std::vector<ContactManifold>& contacts);
+    void warm_start_contacts(std::vector<ContactManifold>& contacts);
+    void cache_contacts(const std::vector<ContactManifold>& contacts);
     void integrate_step(f32 dt, std::vector<ContactManifold>& contacts);
 };
 

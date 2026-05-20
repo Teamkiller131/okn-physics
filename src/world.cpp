@@ -49,7 +49,11 @@ void PhysicsWorld::step(f32 dt) {
     std::vector<ContactManifold> contacts;
     narrowphase_step(pairs, contacts);
 
+    warm_start_contacts(contacts);  // carry over accumulated impulse from prev frame
+
     integrate_step(dt, contacts);
+
+    cache_contacts(contacts);       // save for next frame
 }
 
 auto PhysicsWorld::body_count() const -> usize {
@@ -120,6 +124,33 @@ void PhysicsWorld::integrate_step(f32 dt, std::vector<ContactManifold>& contacts
         clear_forces(body);
         sleep_mgr_.update(body, dt);
     }
+}
+
+void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
+    for (auto& nc : contacts) {
+        for (auto& pc : prev_contacts_) {
+            if (pc.body_a == nc.body_a && pc.body_b == nc.body_b) {
+                // Copy accumulated impulse from old contact points
+                for (auto& ncp : nc.points) {
+                    for (auto& pcp : pc.points) {
+                        // Match by proximity
+                        float dx = ncp.position.x - pcp.position.x;
+                        float dy = ncp.position.y - pcp.position.y;
+                        float dz = ncp.position.z - pcp.position.z;
+                        if (dx*dx + dy*dy + dz*dz < 0.01f) {
+                            ncp.accumulated_normal_impulse = pcp.accumulated_normal_impulse;
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+void PhysicsWorld::cache_contacts(const std::vector<ContactManifold>& contacts) {
+    prev_contacts_ = contacts;
 }
 
 } // namespace okn::physics
