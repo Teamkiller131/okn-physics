@@ -128,23 +128,38 @@ void PhysicsWorld::integrate_step(f32 dt, std::vector<ContactManifold>& contacts
 
 void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
     for (auto& nc : contacts) {
+        // Determine which body is dynamic (the one that needs warm-start support)
+        RigidBody* ba = get_body(nc.body_a);
+        RigidBody* bb = get_body(nc.body_b);
+        u32 dyn_id = 0;
+        if (ba && ba->type != BodyType::kStatic) dyn_id = nc.body_a;
+        else if (bb && bb->type != BodyType::kStatic) dyn_id = nc.body_b;
+        if (dyn_id == 0) continue;
+
+        // Find ANY previous contact involving this dynamic body —
+        // support force transfers across different terrain boxes
         for (auto& pc : prev_contacts_) {
-            if (pc.body_a == nc.body_a && pc.body_b == nc.body_b) {
-                // Copy accumulated impulse from old contact points
-                for (auto& ncp : nc.points) {
-                    for (auto& pcp : pc.points) {
-                        // Match by proximity
-                        float dx = ncp.position.x - pcp.position.x;
-                        float dy = ncp.position.y - pcp.position.y;
-                        float dz = ncp.position.z - pcp.position.z;
-                        if (dx*dx + dy*dy + dz*dz < 0.01f) {
-                            ncp.accumulated_normal_impulse = pcp.accumulated_normal_impulse;
-                            break;
-                        }
+            if (pc.body_a != dyn_id && pc.body_b != dyn_id) continue;
+            // Match contact points by proximity
+            for (auto& ncp : nc.points) {
+                f32 best_dist = 1e30f;
+                ContactPoint* best_pcp = nullptr;
+                for (auto& pcp : pc.points) {
+                    float dx = ncp.position.x - pcp.position.x;
+                    float dy = ncp.position.y - pcp.position.y;
+                    float dz = ncp.position.z - pcp.position.z;
+                    float dsq = dx*dx + dy*dy + dz*dz;
+                    float ndot = ncp.normal.x*pcp.normal.x + ncp.normal.y*pcp.normal.y + ncp.normal.z*pcp.normal.z;
+                    if (dsq < 0.25f && ndot > 0.7f && dsq < best_dist) {
+                        best_dist = dsq;
+                        best_pcp = &pcp;
                     }
                 }
-                break;
+                if (best_pcp) {
+                    ncp.accumulated_normal_impulse = best_pcp->accumulated_normal_impulse;
+                }
             }
+            if (nc.points.size() > 0 && nc.points[0].accumulated_normal_impulse > 0) break;
         }
     }
 }

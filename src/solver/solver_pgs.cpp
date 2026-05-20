@@ -34,52 +34,6 @@ void PgsSolver::solve(const std::vector<RigidBody*>& island,
             }
         }
     }
-
-    // ── Position projection: enforce non-penetration ──────
-    // Only for resting contacts with accumulated support force.
-    // Correction is TINY (max ~penetration or 0.005m, whichever smaller)
-    // to prevent position drift without teleporting.
-    for (auto* manifold : island_contacts) {
-        RigidBody* body_a = nullptr;
-        RigidBody* body_b = nullptr;
-        for (auto* body : island) {
-            if (body->body_id == manifold->body_a) body_a = body;
-            if (body->body_id == manifold->body_b) body_b = body;
-        }
-        if (!body_a || !body_b) continue;
-
-        for (auto& cp : manifold->points) {
-            // Only correct resting contacts with support force
-            if (cp.accumulated_normal_impulse <= 0.0001f) continue;
-
-            f32 penetration = cp.penetration - config_.slop;
-            if (penetration <= 0.0f) continue;
-
-            // Max correction per frame: 0.005m (prevent drift, not teleport)
-            f32 max_corr = 0.005f;
-            f32 corr = (penetration < max_corr) ? penetration : max_corr;
-
-            f32 inv_a2 = (body_a->type == BodyType::kStatic) ? 0.0f : body_a->inv_mass;
-            f32 inv_b2 = (body_b->type == BodyType::kStatic) ? 0.0f : body_b->inv_mass;
-            f32 total_inv = inv_a2 + inv_b2;
-            if (total_inv <= 0.0f) continue;
-
-            Vec3 corr_vec = {cp.normal.x * corr, cp.normal.y * corr, cp.normal.z * corr};
-
-            if (body_a->type != BodyType::kStatic) {
-                float w = inv_a2 / total_inv;
-                body_a->position.x -= corr_vec.x * w;
-                body_a->position.y -= corr_vec.y * w;
-                body_a->position.z -= corr_vec.z * w;
-            }
-            if (body_b->type != BodyType::kStatic) {
-                float w = inv_b2 / total_inv;
-                body_b->position.x += corr_vec.x * w;
-                body_b->position.y += corr_vec.y * w;
-                body_b->position.z += corr_vec.z * w;
-            }
-        }
-    }
 }
 
 void PgsSolver::solve_contact(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt) {
