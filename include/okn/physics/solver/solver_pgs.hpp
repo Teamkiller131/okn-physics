@@ -7,8 +7,8 @@ namespace okn::physics {
 class PgsSolver : public ISolver {
 public:
     struct Config {
-        u32 iterations = 20;
-        f32 baumgarte = 0.2f;
+        u32 iterations = 30;
+        f32 baumgarte = 0.5f;
         f32 slop = 0.005f;
     };
 

@@ -18,8 +18,9 @@ Joint::~Joint() = default;
 // ═══════════════════════════════════════════════════════════
 
 namespace {
-constexpr f32 kJointStiffness = 1.0f;  // very soft spring
-constexpr f32 kJointDamping = 10.0f;  // heavy damping
+constexpr f32 kJointStiffness = 0.3f;  // very soft — avoid explosion
+constexpr f32 kJointDamping = 15.0f;  // heavy damping
+constexpr f32 kJointMaxLambda = 2.0f; // max single-step velocity change
 
 auto get_bodies(PhysicsWorld& w, u32 a, u32 b, RigidBody*& ba, RigidBody*& bb) -> bool {
     ba = w.get_body(a); bb = w.get_body(b);
@@ -145,8 +146,8 @@ void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) {
         f32 lambda = -eff / inv_m;
         lambda *= (1.0f / (1.0f + kJointDamping * dt));
         // Clamp: prevent single-step velocity changes > 5 m/s
-        if (lambda > 5.0f) lambda = 5.0f;
-        if (lambda < -5.0f) lambda = -5.0f;
+        if (lambda > kJointMaxLambda) lambda = kJointMaxLambda;
+        if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
         if (a.type != BodyType::kStatic) {
             a.linear_velocity.x -= n.x*lambda*a.inv_mass;
             a.linear_velocity.y -= n.y*lambda*a.inv_mass;
