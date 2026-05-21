@@ -1,6 +1,7 @@
 #include <okn/physics/world.hpp>
 #include <okn/physics/dynamics/integrator.hpp>
 #include <okn/physics/physics_types.hpp>
+#include <unordered_map>
 
 namespace okn::physics {
 
@@ -143,24 +144,30 @@ void PhysicsWorld::integrate_step(f32 dt, std::vector<ContactManifold>& contacts
 }
 
 void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
+    // Build hash map: body_id → list of previous contacts involving that body
+    std::unordered_map<u32, std::vector<ContactManifold*>> prev_by_body;
+    for (auto& pc : prev_contacts_) {
+        prev_by_body[pc.body_a].push_back(&pc);
+        if (pc.body_b != pc.body_a) prev_by_body[pc.body_b].push_back(&pc);
+    }
+
     for (auto& nc : contacts) {
-        // Determine which body is dynamic (the one that needs warm-start support)
+        u32 dyn_id = 0;
         RigidBody* ba = get_body(nc.body_a);
         RigidBody* bb = get_body(nc.body_b);
-        u32 dyn_id = 0;
         if (ba && ba->type != BodyType::kStatic) dyn_id = nc.body_a;
         else if (bb && bb->type != BodyType::kStatic) dyn_id = nc.body_b;
         if (dyn_id == 0) continue;
 
-        // Find ANY previous contact involving this dynamic body —
-        // support force transfers across different terrain boxes
-        for (auto& pc : prev_contacts_) {
-            if (pc.body_a != dyn_id && pc.body_b != dyn_id) continue;
-            // Match contact points by proximity
+        // O(1) lookup instead of O(n) linear scan
+        auto it = prev_by_body.find(dyn_id);
+        if (it == prev_by_body.end()) continue;
+
+        for (auto* pc : it->second) {
             for (auto& ncp : nc.points) {
                 f32 best_dist = 1e30f;
                 ContactPoint* best_pcp = nullptr;
-                for (auto& pcp : pc.points) {
+                for (auto& pcp : pc->points) {
                     float dx = ncp.position.x - pcp.position.x;
                     float dy = ncp.position.y - pcp.position.y;
                     float dz = ncp.position.z - pcp.position.z;
@@ -175,7 +182,7 @@ void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
                     ncp.accumulated_normal_impulse = best_pcp->accumulated_normal_impulse;
                 }
             }
-            if (nc.points.size() > 0 && nc.points[0].accumulated_normal_impulse > 0) break;
+            if (!nc.points.empty() && nc.points[0].accumulated_normal_impulse > 0) break;
         }
     }
 }
