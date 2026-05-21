@@ -18,9 +18,9 @@ Joint::~Joint() = default;
 // ═══════════════════════════════════════════════════════════
 
 namespace {
-constexpr f32 kJointStiffness = 0.05f; // very soft position correction
-constexpr f32 kJointVelocityGain = 8.0f; // velocity damping dominates
-constexpr f32 kJointMaxLambda = 0.3f;
+constexpr f32 kJointStiffness = 0.3f;  // moderate position correction
+constexpr f32 kJointVelocityGain = 6.0f;
+constexpr f32 kJointMaxLambda = 0.5f;
 
 auto get_bodies(PhysicsWorld& w, u32 a, u32 b, RigidBody*& ba, RigidBody*& bb) -> bool {
     ba = w.get_body(a); bb = w.get_body(b);
