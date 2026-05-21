@@ -18,9 +18,9 @@ Joint::~Joint() = default;
 // ═══════════════════════════════════════════════════════════
 
 namespace {
-constexpr f32 kJointStiffness = 0.3f;  // very soft — avoid explosion
-constexpr f32 kJointDamping = 15.0f;  // heavy damping
-constexpr f32 kJointMaxLambda = 2.0f; // max single-step velocity change
+constexpr f32 kJointStiffness = 0.05f; // very soft position correction
+constexpr f32 kJointVelocityGain = 8.0f; // velocity damping dominates
+constexpr f32 kJointMaxLambda = 0.3f;
 
 auto get_bodies(PhysicsWorld& w, u32 a, u32 b, RigidBody*& ba, RigidBody*& bb) -> bool {
     ba = w.get_body(a); bb = w.get_body(b);
@@ -44,7 +44,7 @@ void Joint::solve(f32 dt) {
 }
 
 // ── Ball joint: point-to-point ─────────────────────────
-void Joint::solve_ball(RigidBody& a, RigidBody& b, f32 dt) {
+void Joint::solve_ball(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     Vec3 anchor_a = desc_.anchor; // anchor in A's local space
     Vec3 anchor_b = desc_.anchor; // same anchor for simple ball joint
     // Anchor positions in world
@@ -58,12 +58,12 @@ void Joint::solve_ball(RigidBody& a, RigidBody& b, f32 dt) {
                                :(b.linear_velocity.z-a.linear_velocity.z);
         // Spring-damper: bias = stiffness * C, no /dt explosion
         f32 bias = kJointStiffness * C;
-        f32 eff = Cdot + bias;
+        f32 eff = Cdot * kJointVelocityGain + bias;
         f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
         if (inv_m <= 0) continue;
         f32 lambda = -eff / inv_m;
         // Damping
-        lambda *= (1.0f / (1.0f + kJointDamping * dt));
+        if (lambda > kJointMaxLambda) lambda = kJointMaxLambda; if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
         if (a.type != BodyType::kStatic) {
             if (i==0) a.linear_velocity.x -= lambda*a.inv_mass;
             else if (i==1) a.linear_velocity.y -= lambda*a.inv_mass;
@@ -78,7 +78,7 @@ void Joint::solve_ball(RigidBody& a, RigidBody& b, f32 dt) {
 }
 
 // ── Hinge joint: ball + axis alignment ────────────────
-void Joint::solve_hinge(RigidBody& a, RigidBody& b, f32 dt) {
+void Joint::solve_hinge(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     // Ball constraint first
     solve_ball(a, b, dt);
     // Angular: align rotation axes
@@ -90,7 +90,7 @@ void Joint::solve_hinge(RigidBody& a, RigidBody& b, f32 dt) {
 }
 
 // ── Distance joint: |pa - pb| = rest_length ───────────
-void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) {
+void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     Vec3 delta = {b.position.x-a.position.x, b.position.y-a.position.y, b.position.z-a.position.z};
     f32 dist = std::sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z);
     if (dist < 0.0001f) return;
@@ -102,11 +102,12 @@ void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) {
              + (a.linear_velocity.y-b.linear_velocity.y)*n.y
              + (a.linear_velocity.z-b.linear_velocity.z)*n.z;
     f32 bias = kJointStiffness * C;
-    f32 eff = Cdot + bias;
+    f32 eff = Cdot * kJointVelocityGain + bias;
     f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
     if (inv_m <= 0) return;
     f32 lambda = -eff / inv_m;
-    lambda *= (1.0f / (1.0f + kJointDamping * dt));
+    if (lambda > kJointMaxLambda) lambda = kJointMaxLambda;
+    if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
 
     Vec3 imp = {n.x*lambda, n.y*lambda, n.z*lambda};
     if (a.type != BodyType::kStatic) {
@@ -122,7 +123,7 @@ void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) {
 }
 
 // ── Slider joint: prismatic along axis ────────────────
-void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) {
+void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     Vec3 axis = desc_.axis;
     // Only allow motion along axis; constrain perpendicular directions
     for (int i = 0; i < 2; i++) {
@@ -140,12 +141,12 @@ void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) {
                  + (a.linear_velocity.y-b.linear_velocity.y)*n.y
                  + (a.linear_velocity.z-b.linear_velocity.z)*n.z;
         f32 bias = kJointStiffness * C;
-        f32 eff = Cdot + bias;
+        f32 eff = Cdot * kJointVelocityGain + bias;
         f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
         if (inv_m <= 0) continue;
         f32 lambda = -eff / inv_m;
-        lambda *= (1.0f / (1.0f + kJointDamping * dt));
-        // Clamp: prevent single-step velocity changes > 5 m/s
+        if (lambda > kJointMaxLambda) lambda = kJointMaxLambda; if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
+        // Hard clamp: prevent any velocity accumulation
         if (lambda > kJointMaxLambda) lambda = kJointMaxLambda;
         if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
         if (a.type != BodyType::kStatic) {
@@ -162,7 +163,7 @@ void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) {
 }
 
 // ── Fixed joint: all 6 DOFs locked ────────────────────
-void Joint::solve_fixed(RigidBody& a, RigidBody& b, f32 dt) {
+void Joint::solve_fixed(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     solve_ball(a, b, dt); // lock position
     // Lock rotation: zero relative angular velocity
     for (int i = 0; i < 3; i++) {
@@ -173,7 +174,7 @@ void Joint::solve_fixed(RigidBody& a, RigidBody& b, f32 dt) {
                   + (b.type==BodyType::kStatic?0:b.inv_inertia_tensor.x);
         if (inv_i <= 0) continue;
         f32 lambda = -Cdot / inv_i;
-        lambda *= (1.0f / (1.0f + kJointDamping * dt));
+        if (lambda > kJointMaxLambda) lambda = kJointMaxLambda; if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
         if (a.type != BodyType::kStatic) {
             if (i==0) a.angular_velocity.x -= lambda*a.inv_inertia_tensor.x;
             else if (i==1) a.angular_velocity.y -= lambda*a.inv_inertia_tensor.y;

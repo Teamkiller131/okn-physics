@@ -37,6 +37,7 @@ private:
     JointDesc desc_;
     u32 body_a_ = 0;
     u32 body_b_ = 0;
+    f32 accumulated_lambda_ = 0; // warm-start impulse across frames
 
     void solve_ball(RigidBody& a, RigidBody& b, f32 dt);
     void solve_hinge(RigidBody& a, RigidBody& b, f32 dt);
