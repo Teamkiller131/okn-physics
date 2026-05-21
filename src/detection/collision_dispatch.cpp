@@ -358,61 +358,52 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
                                     rm_b.m01, rm_b.m11, rm_b.m21,
                                     rm_b.m02, rm_b.m12, rm_b.m22};
                 // Find deepest penetrating vertex
-                f32 best_pen = -1e30f; Vec3 best_pt, best_n;
+                f32 best_pen = 0.0f; Vec3 best_pt, best_n;
                 for (auto& v : verts) {
-                    // Vertex in world space
                     Vec3 wv = rotate_local_to_world(rm_h, v, hull.position);
-                    // To box local space
                     Vec3 lv = rotate_world_to_local(rm_b_inv, {wv.x-other.position.x, wv.y-other.position.y, wv.z-other.position.z});
-                    // Check 6 faces for penetration
-                    f32 px[6] = {he.x-lv.x, lv.x+he.x, he.y-lv.y, lv.y+he.y, he.z-lv.z, lv.z+he.z};
-                    Vec3 fn[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+                    // Penetration past each face: positive = inside box
+                    f32 pen[6] = {lv.x-he.x, -he.x-lv.x, lv.y-he.y, -he.y-lv.y, lv.z-he.z, -he.z-lv.z};
+                    Vec3 fn2[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
                     for (int fi=0; fi<6; fi++) {
-                        if (px[fi] < best_pen) {
-                            best_pen = px[fi];
+                        if (pen[fi] > best_pen) {
+                            best_pen = pen[fi];
                             best_pt = wv;
-                            Vec3 world_n = rotate_local_to_world(rm_b, fn[fi], {0,0,0});
-                            best_n = world_n;
+                            best_n = rotate_local_to_world(rm_b, fn2[fi], {0,0,0});
                         }
                     }
                 }
-                if (best_pen > -1e29f) {
+                if (best_pen > 0.0f) {
                     ContactPoint cp;
                     cp.normal = best_n;
-                    cp.penetration = -best_pen;
+                    cp.penetration = best_pen;
                     cp.position = best_pt;
                     m.add_contact(cp);
                     return true;
                 }
                 return false;
             }
-            // Other shapes: use vertex count vs. bounding sphere
+            // Other shapes: vertex vs AABB penetration
             auto* os = static_cast<const ICollisionShape*>(other.shape_specific_data);
             if (!os) return false;
             auto oaabb = os->aabb();
             Vec3 omin = {oaabb.min.x+other.position.x, oaabb.min.y+other.position.y, oaabb.min.z+other.position.z};
             Vec3 omax = {oaabb.max.x+other.position.x, oaabb.max.y+other.position.y, oaabb.max.z+other.position.z};
             RotMat rm = quat_to_rot_mat(qx, qy, qz, qw);
-            // Find deepest penetrating vertex into AABB
-            f32 best_pen2 = -1e30f; Vec3 best_pt2, best_n2;
+            f32 best_pen3 = 0.0f; Vec3 best_pt3, best_n3;
             for (auto& v : verts) {
                 Vec3 wv = rotate_local_to_world(rm, v, hull.position);
-                f32 dx = wv.x-omin.x, dy = wv.y-omin.y, dz = wv.z-omin.z;
-                if (dx<omax.x-omin.x && dy<omax.y-omin.y && dz<omax.z-omin.z) {
-                    f32 pens[6] = {dx, omax.x-omin.x-dx, dy, omax.y-omin.y-dy, dz, omax.z-omin.z-dz};
-                    Vec3 dirs[6] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
-                    for (int fi=0; fi<6; fi++) {
-                        if (pens[fi] < best_pen2) {
-                            best_pen2 = pens[fi]; best_pt2 = wv; best_n2 = dirs[fi];
-                        }
-                    }
+                f32 pen3[6] = {omin.x-wv.x, wv.x-omax.x, omin.y-wv.y, wv.y-omax.y, omin.z-wv.z, wv.z-omax.z};
+                Vec3 dirs2[6] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
+                for (int fi=0; fi<6; fi++) {
+                    if (pen3[fi] > best_pen3) { best_pen3=pen3[fi]; best_pt3=wv; best_n3=dirs2[fi]; }
                 }
             }
-            if (best_pen2 > -1e29f) {
+            if (best_pen3 > 0.0f) {
                 ContactPoint cp;
-                cp.normal = best_n2;
-                cp.penetration = -best_pen2;
-                cp.position = best_pt2;
+                cp.normal = best_n3;
+                cp.penetration = best_pen3;
+                cp.position = best_pt3;
                 m.add_contact(cp);
                 return true;
             }
