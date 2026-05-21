@@ -116,13 +116,10 @@ void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
 
     // Impulse magnitude — only push apart (lambda >= 0), like contact
     f32 lambda = eff / inv_m;
-
-    // Warm-start: accumulate across frames, clamp to non-negative
-    f32 old_lambda = accumulated_lambda_;
-    accumulated_lambda_ = std::max(0.0f, old_lambda + lambda);
-    lambda = accumulated_lambda_ - old_lambda;
-
-    if (lambda <= 0 && C <= 0) return;
+    // Hard cap per step — no accumulation
+    const f32 MAX_LAMBDA = 0.3f;
+    if (lambda > MAX_LAMBDA) lambda = MAX_LAMBDA;
+    if (lambda < -MAX_LAMBDA) lambda = -MAX_LAMBDA;
 
     Vec3 imp = {n.x*lambda, n.y*lambda, n.z*lambda};
     if (a.type != BodyType::kStatic) {
