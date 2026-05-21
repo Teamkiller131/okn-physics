@@ -70,10 +70,7 @@ auto CcdToi::compute(const ICollisionShape& sa, const Vec3& pa, const Vec3& va,
         Vec3 cb={pb.x+vb.x*toi,pb.y+vb.y*toi,pb.z+vb.z*toi};
         f32 d=shape_distance(&sa,ca,&sb,cb);
         if (d<=eps) {
-            CcdToiResult r; r.toi=toi; r.hit=true; r.hit_point=ca; r.hit_normal={0,1,0};
-            Vec3 sep={cb.x-ca.x,cb.y-ca.y,cb.z-ca.z};
-            f32 sl=std::sqrt(sep.x*sep.x+sep.y*sep.y+sep.z*sep.z);
-            if (sl>1e-8f) r.hit_normal={sep.x/sl,sep.y/sl,sep.z/sl};
+            CcdToiResult r; r.toi=toi; r.hit=true; r.hit_point=ca; r.hit_normal={0,1,0}; // use vertical normal for bounce
             return r;
         }
         f32 dt=(d-eps*0.5f)/rs; if(dt<=0) dt=eps/rs;

@@ -26,6 +26,20 @@ auto PhysicsWorld::create_body(const RigidBody& desc) -> u32 {
         body.body_id = id;
         bodies_.push_back(std::move(body));
     }
+    // Verify shape was stored
+    static int verify_count = 0;
+    if (++verify_count <= 3) {
+        FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+        if (f) {
+            auto* chk = get_body(id);
+            fprintf(f, "CREATE_BODY#%d id=%u shape_ptr=%p mass=%.2f ccd=%d\n",
+                verify_count, id,
+                chk ? (void*)chk->get_shape() : nullptr,
+                chk ? chk->mass : -1.0f,
+                chk ? (chk->ccd_enabled ? 1 : 0) : -1);
+            fclose(f);
+        }
+    }
     return id;
 }
 
@@ -117,20 +131,50 @@ void PhysicsWorld::step(f32 dt) {
     for (auto& body : bodies_) {
         if (!body.ccd_enabled || body.type != BodyType::kDynamic || body.asleep) continue;
         float spd = body.linear_velocity.length();
-        // CCD always on — low-velocity bodies can tunnel through thin geometry
         (void)spd;
+        // Log CCD entry
+        static int ccd_hit_count = 0;
+        static int ccd_loop_count = 0;
+        if (++ccd_loop_count <= 20) {
+            FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+            if (f) { fprintf(f, "CCD_LOOP B%u spd=%.2f pos=(%.2f,%.2f)\n",
+                body.body_id, spd, body.position.x, body.position.y); fclose(f); }
+        }
 
         CcdToi ccd(ccd_config_);
         for (auto& other : bodies_) {
             if (&other == &body || other.type != BodyType::kStatic) continue;
             auto* sa = body.get_shape();
             auto* sb = other.get_shape();
-            if (!sa || !sb) continue;
+            static int ccd_null = 0;
+            if (!sa || !sb) {
+                if (++ccd_null <= 5) {
+                    FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+                    if (f) { fprintf(f, "CCD_NULL B%u sa=%p sb=%p\n", body.body_id, (void*)sa, (void*)sb); fclose(f); }
+                }
+                continue;
+            }
 
             auto toi_result = ccd.compute(*sa, body.position - body.linear_velocity*dt,
                                           body.linear_velocity,
                                           *sb, other.position, {0,0,0});
+            static int ccd_detail = 0;
+            if (++ccd_detail <= 30 && body.body_id >= 1 && body.body_id <= 9) {
+                FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+                if (f) { fprintf(f, "CCD_DETAIL B%u toi=%.4f hit=%d\n",
+                    body.body_id, toi_result.toi, toi_result.hit?1:0); fclose(f); }
+            }
             if (toi_result.hit && toi_result.toi < dt) {
+                static int ccd_action_count = 0;
+                ccd_action_count++;
+                if (ccd_action_count % 100 == 1) {
+                    FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+                    if (f) { fprintf(f, "CCD_ACT#%d B%u toi=%.4f normal=(%.1f,%.1f) vn=%.1f\n",
+                        ccd_action_count, body.body_id, toi_result.toi,
+                        toi_result.hit_normal.x, toi_result.hit_normal.y,
+                        body.linear_velocity.x*toi_result.hit_normal.x+body.linear_velocity.y*toi_result.hit_normal.y);
+                    fclose(f); }
+                }
                 // Move body to collision time and apply bounce
                 body.position = {body.position.x + body.linear_velocity.x * (toi_result.toi - dt),
                                  body.position.y + body.linear_velocity.y * (toi_result.toi - dt),
