@@ -337,7 +337,36 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     }else if(ba && cb_r>=0){
         sphere_vs_box(b, a);
     }else if(ba && bb_){
-        box_vs_box(a, b);
+        // Box-Box: use GJK+EPA if either box is rotated, else SAT
+        bool rotated = (a.rotation.x!=0||a.rotation.y!=0||a.rotation.z!=0||
+                        b.rotation.x!=0||b.rotation.y!=0||b.rotation.z!=0);
+        if (rotated) {
+            auto supp_a = make_support(ta, a.shape_specific_data, a.position, a.rotation);
+            auto supp_b = make_support(tb, b.shape_specific_data, b.position, b.rotation);
+            GjkDetector::ShapeData sda{supp_a}, sdb{supp_b};
+            auto gjk_result = gjk_.intersect(sda, a.position, a.rotation, sdb, b.position, b.rotation);
+            if (gjk_result.intersecting) {
+                m.body_a = 0; m.body_b = 0;
+                if (gjk_result.simplex.size() >= 4) {
+                    auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
+                    for (auto& cp : epa_result.points) m.add_contact(cp);
+                } else {
+                    Vec3 delta = {gjk_result.closest_b.x-gjk_result.closest_a.x,
+                                  gjk_result.closest_b.y-gjk_result.closest_a.y,
+                                  gjk_result.closest_b.z-gjk_result.closest_a.z};
+                    f32 dist = std::sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z);
+                    if (dist > 0.0001f) {
+                        ContactPoint cp;
+                        cp.normal = {delta.x/dist, delta.y/dist, delta.z/dist};
+                        cp.penetration = dist;
+                        cp.position = {gjk_result.closest_a.x, gjk_result.closest_a.y, gjk_result.closest_a.z};
+                        m.add_contact(cp);
+                    }
+                }
+            }
+        } else {
+            box_vs_box(a, b);
+        }
     }else if(ha || hb){
         // Hull collision: vertex-vs-face penetration detection
         auto hull_vs_shape = [&](const CollisionShapeData& hull, const CollisionShapeData& other) -> bool {
