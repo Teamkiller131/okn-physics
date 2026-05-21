@@ -217,9 +217,21 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         // Check distance in local space
         Vec3 local_delta = {local_center.x-local_closest.x, local_center.y-local_closest.y, local_center.z-local_closest.z};
         float dsq=local_delta.x*local_delta.x+local_delta.y*local_delta.y+local_delta.z*local_delta.z;
-        if(dsq <= r*r && dsq > 0.000001f){
+        // Handle deep penetration (sphere center at/near box center → dsq≈0)
+        Vec3 local_normal;
+        if (dsq < 0.000001f) {
+            // Use nearest face normal as push direction
+            float dists[6] = {he.x-local_center.x, local_center.x+he.x, he.y-local_center.y, local_center.y+he.y, he.z-local_center.z, local_center.z+he.z};
+            Vec3 faces[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+            int best_i = 0; float best_d = 1e30f;
+            for (int fi=0;fi<6;fi++){if(dists[fi]>=0&&dists[fi]<best_d){best_d=dists[fi];best_i=fi;}}
+            local_normal = faces[best_i]; // push toward nearest face outward
+            dsq = 1.0f; // non-zero to pass check below
+        } else {
+            local_normal = {local_delta.x/std::sqrt(dsq), local_delta.y/std::sqrt(dsq), local_delta.z/std::sqrt(dsq)};
+        }
+        if(dsq <= r*r){
             float dist=std::sqrt(dsq);
-            Vec3 local_normal = {local_delta.x/dist, local_delta.y/dist, local_delta.z/dist};
             // Transform normal back to world space
             Vec3 world_normal;
             if(qx!=0||qy!=0||qz!=0){
