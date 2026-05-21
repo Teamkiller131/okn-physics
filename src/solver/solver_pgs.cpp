@@ -54,6 +54,22 @@ void PgsSolver::solve(const std::vector<RigidBody*>& island,
             for (auto& cp : manifold->points) solve_contact(cp, *ba, *bb, dt);
         }
     }
+    // ── Phase 4: Micro position projection (prevents drift) ──
+    for (auto* manifold : island_contacts) {
+        RigidBody* ba = nullptr; RigidBody* bb = nullptr;
+        for (auto* b : island) { if(b->body_id==manifold->body_a)ba=b; if(b->body_id==manifold->body_b)bb=b; }
+        if(!ba||!bb)continue;
+        for(auto& cp:manifold->points){
+            if(cp.accumulated_normal_impulse<=0.0001f)continue;
+            f32 pen=cp.penetration-config_.slop; if(pen<=0)continue;
+            f32 corr=(pen<0.005f)?pen:0.005f;
+            f32 ia=(ba->type==BodyType::kStatic)?0:ba->inv_mass;
+            f32 ib=(bb->type==BodyType::kStatic)?0:bb->inv_mass;
+            f32 isum=ia+ib; if(isum<=0)continue;
+            if(ba->type!=BodyType::kStatic){float w=ia/isum;ba->position.x-=cp.normal.x*corr*w;ba->position.y-=cp.normal.y*corr*w;ba->position.z-=cp.normal.z*corr*w;}
+            if(bb->type!=BodyType::kStatic){float w=ib/isum;bb->position.x+=cp.normal.x*corr*w;bb->position.y+=cp.normal.y*corr*w;bb->position.z+=cp.normal.z*corr*w;}
+        }
+    }
 }
 
 void PgsSolver::apply_bounce(ContactPoint& cp, RigidBody& a, RigidBody& b, f32 dt) {
