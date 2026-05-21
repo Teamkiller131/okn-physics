@@ -84,8 +84,44 @@ void PhysicsWorld::step(f32 dt) {
     std::vector<std::pair<u32, u32>> pairs;
     broadphase_step(pairs);
 
+    static int bp_count = 0;
+    if (++bp_count % 200 == 1) {
+        int bb_pairs = 0;
+        for (auto& p : pairs) {
+            auto* ba = get_body(p.first);
+            auto* bb3 = get_body(p.second);
+            if (ba&&bb3&&ba->get_shape()&&bb3->get_shape()&&
+                ba->get_shape()->type_id()==(u32)ShapeType::kBox&&
+                bb3->get_shape()->type_id()==(u32)ShapeType::kBox) bb_pairs++;
+        }
+        FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+        if (f) { fprintf(f, "BROAD_F%d pairs=%zu BB_pairs=%d\n", bp_count, pairs.size(), bb_pairs); fclose(f); }
+    }
+
     std::vector<ContactManifold> contacts;
     narrowphase_step(pairs, contacts);
+
+    static int ct_diag = 0;
+    if (++ct_diag % 100 == 1 && !contacts.empty()) {
+        FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+        if (f) {
+            int bb=0, ss=0, sb=0, other=0;
+            for (auto& c : contacts) {
+                auto* ba = get_body(c.body_a);
+                auto* bb2 = get_body(c.body_b);
+                if (ba && bb2) {
+                    auto ta = static_cast<ShapeType>(ba->get_shape()->type_id());
+                    auto tb = static_cast<ShapeType>(bb2->get_shape()->type_id());
+                    if (ta==ShapeType::kBox && tb==ShapeType::kBox) bb++;
+                    else if (ta==ShapeType::kSphere && tb==ShapeType::kSphere) ss++;
+                    else if ((ta==ShapeType::kSphere&&tb==ShapeType::kBox)||(ta==ShapeType::kBox&&tb==ShapeType::kSphere)) sb++;
+                    else other++;
+                }
+            }
+            fprintf(f, "CT_F%d tot=%zu BB=%d SS=%d SB=%d O=%d\n", ct_diag, contacts.size(), bb, ss, sb, other);
+            fclose(f);
+        }
+    }
 
     if (dbg && !contacts.empty()) {
         FILE* f=fopen("C:\\Temp\\phys_step.log","a");
