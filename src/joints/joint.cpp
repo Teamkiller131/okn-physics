@@ -107,7 +107,7 @@ void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
 
     // Baumgarte: Cdot + beta/dt * max(C,0) >= 0
     f32 bias = 0;
-    if (C > 0) { bias = 0.3f * C / dt; if (bias > 5.0f) bias = 5.0f; }
+    if (C > 0) { bias = 0.1f * C / dt; if (bias > 3.0f) bias = 3.0f; }
     f32 eff = Cdot + bias;
 
     // Effective mass
