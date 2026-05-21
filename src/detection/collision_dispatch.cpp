@@ -267,9 +267,6 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
             cp.penetration = oz;
             cp.normal = {0, 0, d.z > 0 ? 1.0f : -1.0f};
         }
-        Vec3 cd = {a.position.x-b.position.x, a.position.y-b.position.y, a.position.z-b.position.z};
-        if (cd.x*cp.normal.x + cd.y*cp.normal.y + cd.z*cp.normal.z < 0)
-            cp.normal = {-cp.normal.x, -cp.normal.y, -cp.normal.z};
         cp.position = {a.position.x, a.position.y, a.position.z};
         m.add_contact(cp);
         return true;
