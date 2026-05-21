@@ -246,32 +246,35 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         return false;
     };
 
-    auto box_vs_box = [&](const CollisionShapeData& ba, const CollisionShapeData& bb) -> bool {
-        Vec3 hea = static_cast<const Box*>(ba.shape_specific_data)->half_extents();
-        Vec3 heb = static_cast<const Box*>(bb.shape_specific_data)->half_extents();
-        Vec3 d = {ba.position.x-bb.position.x, ba.position.y-bb.position.y, ba.position.z-bb.position.z};
-        float ox=std::abs(d.x)-(hea.x+heb.x);
-        float oy=std::abs(d.y)-(hea.y+heb.y);
-        float oz=std::abs(d.z)-(hea.z+heb.z);
-        if(ox<0&&oy<0&&oz<0){
-            // Find axis with least penetration
-            float px=-ox, py=-oy, pz=-oz;
-            ContactPoint cp;
-            cp.penetration=std::min({px,py,pz});
-            if(cp.penetration==px){
-                cp.normal={d.x>0?1.0f:-1.0f,0,0};
-                cp.position={ba.position.x-(d.x>0?hea.x:-hea.x), ba.position.y, ba.position.z};
-            }else if(cp.penetration==py){
-                cp.normal={0,d.y>0?1.0f:-1.0f,0};
-                cp.position={ba.position.x, ba.position.y-(d.y>0?hea.y:-hea.y), ba.position.z};
-            }else{
-                cp.normal={0,0,d.z>0?1.0f:-1.0f};
-                cp.position={ba.position.x, ba.position.y, ba.position.z-(d.z>0?hea.z:-hea.z)};
-            }
-            m.add_contact(cp);
-            return true;
+    auto box_vs_box = [&](const CollisionShapeData& a, const CollisionShapeData& b) -> bool {
+        Vec3 ha = static_cast<const Box*>(a.shape_specific_data)->half_extents();
+        Vec3 hb = static_cast<const Box*>(b.shape_specific_data)->half_extents();
+        // d = b - a (from A toward B)
+        Vec3 d = {b.position.x-a.position.x, b.position.y-a.position.y, b.position.z-a.position.z};
+        // Overlap positive = touching; must overlap on ALL axes
+        float ox = ha.x+hb.x - std::abs(d.x);
+        float oy = ha.y+hb.y - std::abs(d.y);
+        float oz = ha.z+hb.z - std::abs(d.z);
+        if (ox <= 0.0f || oy <= 0.0f || oz <= 0.0f) return false;
+        // Find shallowest penetration axis
+        ContactPoint cp;
+        if (ox <= oy && ox <= oz) {
+            cp.penetration = ox;
+            cp.normal = {d.x > 0 ? 1.0f : -1.0f, 0, 0};
+        } else if (oy <= ox && oy <= oz) {
+            cp.penetration = oy;
+            cp.normal = {0, d.y > 0 ? 1.0f : -1.0f, 0};
+        } else {
+            cp.penetration = oz;
+            cp.normal = {0, 0, d.z > 0 ? 1.0f : -1.0f};
         }
-        return false;
+        // Ensure normal points from B toward A (separation direction for A)
+        Vec3 cd = {a.position.x-b.position.x, a.position.y-b.position.y, a.position.z-b.position.z};
+        if (cd.x*cp.normal.x + cd.y*cp.normal.y + cd.z*cp.normal.z < 0)
+            cp.normal = {-cp.normal.x, -cp.normal.y, -cp.normal.z};
+        cp.position = {a.position.x, a.position.y, a.position.z};
+        m.add_contact(cp);
+        return true;
     };
 
     auto capsule_vs_sphere = [&](const CollisionShapeData& cap, const CollisionShapeData& sph) -> bool {
