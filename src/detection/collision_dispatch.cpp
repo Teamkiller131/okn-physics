@@ -339,57 +339,88 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     }else if(ba && bb_){
         box_vs_box(a, b);
     }else if(ha || hb){
-        // Hull-involved: try GJK+EPA first, fallback to bounding sphere
-        auto supp_a = make_support(ta, a.shape_specific_data, a.position, a.rotation);
-        auto supp_b = make_support(tb, b.shape_specific_data, b.position, b.rotation);
-        GjkDetector::ShapeData sda{supp_a}, sdb{supp_b};
-        auto gjk_result = gjk_.intersect(sda, a.position, a.rotation, sdb, b.position, b.rotation);
-        bool found = false;
-        if (gjk_result.intersecting) {
-            m.body_a = 0; m.body_b = 0;
-            if (gjk_result.simplex.size() >= 4) {
-                auto epa_result = epa_.compute_penetration(gjk_result.simplex, sda, sdb);
-                for (auto& cp : epa_result.points) { m.add_contact(cp); found = true; }
-            } else if (gjk_result.simplex.size() >= 2) {
-                // Use simplex direction as penetration estimate
-                Vec3 delta = {gjk_result.closest_b.x - gjk_result.closest_a.x,
-                              gjk_result.closest_b.y - gjk_result.closest_a.y,
-                              gjk_result.closest_b.z - gjk_result.closest_a.z};
-                f32 dist = std::sqrt(delta.x*delta.x + delta.y*delta.y + delta.z*delta.z);
-                if (dist > 0.0001f) {
+        // Hull collision: vertex-vs-face penetration detection
+        auto hull_vs_shape = [&](const CollisionShapeData& hull, const CollisionShapeData& other) -> bool {
+            auto* h = static_cast<const Hull*>(hull.shape_specific_data);
+            if (!h || h->points().empty()) return false;
+            const auto& verts = h->points();
+            f32 qx=hull.rotation.x, qy=hull.rotation.y, qz=hull.rotation.z, qw=hull.rotation.w;
+
+            if (other.type == ShapeType::kBox && other.shape_specific_data) {
+                // Transform hull vertices to box local space
+                auto* bx = static_cast<const Box*>(other.shape_specific_data);
+                Vec3 he = bx->half_extents();
+                f32 bqx=other.rotation.x, bqy=other.rotation.y, bqz=other.rotation.z, bqw=other.rotation.w;
+                RotMat rm_h = quat_to_rot_mat(qx, qy, qz, qw);
+                RotMat rm_b = quat_to_rot_mat(bqx, bqy, bqz, bqw);
+                // Inverse box rotation to go to box-local
+                RotMat rm_b_inv = {rm_b.m00, rm_b.m10, rm_b.m20,
+                                    rm_b.m01, rm_b.m11, rm_b.m21,
+                                    rm_b.m02, rm_b.m12, rm_b.m22};
+                // Find deepest penetrating vertex
+                f32 best_pen = -1e30f; Vec3 best_pt, best_n;
+                for (auto& v : verts) {
+                    // Vertex in world space
+                    Vec3 wv = rotate_local_to_world(rm_h, v, hull.position);
+                    // To box local space
+                    Vec3 lv = rotate_world_to_local(rm_b_inv, {wv.x-other.position.x, wv.y-other.position.y, wv.z-other.position.z});
+                    // Check 6 faces for penetration
+                    f32 px[6] = {he.x-lv.x, lv.x+he.x, he.y-lv.y, lv.y+he.y, he.z-lv.z, lv.z+he.z};
+                    Vec3 fn[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+                    for (int fi=0; fi<6; fi++) {
+                        if (px[fi] < best_pen) {
+                            best_pen = px[fi];
+                            best_pt = wv;
+                            Vec3 world_n = rotate_local_to_world(rm_b, fn[fi], {0,0,0});
+                            best_n = world_n;
+                        }
+                    }
+                }
+                if (best_pen > -1e29f) {
                     ContactPoint cp;
-                    cp.normal = {delta.x/dist, delta.y/dist, delta.z/dist};
-                    cp.penetration = dist;
-                    cp.position = {gjk_result.closest_a.x, gjk_result.closest_a.y, gjk_result.closest_a.z};
-                    m.add_contact(cp); found = true;
+                    cp.normal = best_n;
+                    cp.penetration = -best_pen;
+                    cp.position = best_pt;
+                    m.add_contact(cp);
+                    return true;
+                }
+                return false;
+            }
+            // Other shapes: use vertex count vs. bounding sphere
+            auto* os = static_cast<const ICollisionShape*>(other.shape_specific_data);
+            if (!os) return false;
+            auto oaabb = os->aabb();
+            Vec3 omin = {oaabb.min.x+other.position.x, oaabb.min.y+other.position.y, oaabb.min.z+other.position.z};
+            Vec3 omax = {oaabb.max.x+other.position.x, oaabb.max.y+other.position.y, oaabb.max.z+other.position.z};
+            RotMat rm = quat_to_rot_mat(qx, qy, qz, qw);
+            // Find deepest penetrating vertex into AABB
+            f32 best_pen2 = -1e30f; Vec3 best_pt2, best_n2;
+            for (auto& v : verts) {
+                Vec3 wv = rotate_local_to_world(rm, v, hull.position);
+                f32 dx = wv.x-omin.x, dy = wv.y-omin.y, dz = wv.z-omin.z;
+                if (dx<omax.x-omin.x && dy<omax.y-omin.y && dz<omax.z-omin.z) {
+                    f32 pens[6] = {dx, omax.x-omin.x-dx, dy, omax.y-omin.y-dy, dz, omax.z-omin.z-dz};
+                    Vec3 dirs[6] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
+                    for (int fi=0; fi<6; fi++) {
+                        if (pens[fi] < best_pen2) {
+                            best_pen2 = pens[fi]; best_pt2 = wv; best_n2 = dirs[fi];
+                        }
+                    }
                 }
             }
-        }
-        // Fallback: use shape AABB bounding sphere vs other shape
-        if (!found) {
-            // Compute bounding sphere radius from shape AABB
-            auto get_bs_radius = [](ShapeType /*t*/, const void* data) -> f32 {
-                if (!data) return 0.5f;
-                auto* s = static_cast<const ICollisionShape*>(data);
-                auto ab = s->aabb();
-                f32 hx = (ab.max.x-ab.min.x)*0.5f, hy = (ab.max.y-ab.min.y)*0.5f, hz = (ab.max.z-ab.min.z)*0.5f;
-                return std::sqrt(hx*hx + hy*hy + hz*hz);
-            };
-            f32 r_a = get_bs_radius(ta, a.shape_specific_data);
-            f32 r_b = get_bs_radius(tb, b.shape_specific_data);
-            // Simple sphere-sphere fallback
-            Vec3 d3 = {a.position.x-b.position.x, a.position.y-b.position.y, a.position.z-b.position.z};
-            f32 dsq3 = d3.x*d3.x+d3.y*d3.y+d3.z*d3.z;
-            f32 sr = r_a + r_b;
-            if (dsq3 < sr*sr && dsq3 > 0.000001f) {
-                f32 dist3 = std::sqrt(dsq3);
+            if (best_pen2 > -1e29f) {
                 ContactPoint cp;
-                cp.normal = {d3.x/dist3, d3.y/dist3, d3.z/dist3};
-                cp.penetration = sr - dist3;
-                cp.position = {a.position.x-cp.normal.x*r_a, a.position.y-cp.normal.y*r_a, a.position.z-cp.normal.z*r_a};
+                cp.normal = best_n2;
+                cp.penetration = -best_pen2;
+                cp.position = best_pt2;
                 m.add_contact(cp);
+                return true;
             }
-        }
+            return false;
+        };
+
+        if (ha) hull_vs_shape(a, b);
+        if (hb) hull_vs_shape(b, a);
     }else{
         // Generic fallback: GJK+EPA for any shape combination
         auto supp_a = make_support(ta, a.shape_specific_data, a.position, a.rotation);
