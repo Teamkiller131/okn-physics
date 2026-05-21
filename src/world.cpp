@@ -44,7 +44,7 @@ auto PhysicsWorld::get_body(u32 body_id) -> RigidBody* {
 
 void PhysicsWorld::step(f32 dt) {
     static int step_count = 0;
-    bool dbg = (++step_count <= 3);
+    bool dbg = (++step_count <= 3 || step_count % 200 == 0);
     if (dbg) {
         FILE* f=fopen("C:\\Temp\\phys_step.log","a");
         int dyn=0,stc=0,asleep=0;
@@ -71,6 +71,16 @@ void PhysicsWorld::step(f32 dt) {
 
     std::vector<ContactManifold> contacts;
     narrowphase_step(pairs, contacts);
+
+    if (dbg && !contacts.empty()) {
+        FILE* f=fopen("C:\\Temp\\phys_step.log","a");
+        fprintf(f,"  contacts=%zu\n", contacts.size());
+        for (auto& c : contacts) {
+            fprintf(f,"    B%u-B%u points=%zu pen=%.3f\n", c.body_a, c.body_b, c.points.size(),
+                c.points.empty()?0.0f:c.points[0].penetration);
+        }
+        fclose(f);
+    }
 
     warm_start_contacts(contacts);  // carry over accumulated impulse from prev frame
 
