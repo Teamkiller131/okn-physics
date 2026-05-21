@@ -66,6 +66,42 @@ void PhysicsWorld::step(f32 dt) {
     }
 
     cache_contacts(contacts);       // save for next frame
+
+    // ══ CCD: sweep fast-moving bodies against statics ══════
+    for (auto& body : bodies_) {
+        if (!body.ccd_enabled || body.type != BodyType::kDynamic || body.asleep) continue;
+        f32 spd = body.linear_velocity.length();
+        if (spd < 0.5f) continue; // only CCD for fast bodies
+
+        CcdToi ccd(ccd_config_);
+        for (auto& other : bodies_) {
+            if (&other == &body || other.type != BodyType::kStatic) continue;
+            auto* sa = body.get_shape();
+            auto* sb = other.get_shape();
+            if (!sa || !sb) continue;
+
+            auto toi_result = ccd.compute(*sa, body.position - body.linear_velocity*dt,
+                                          body.linear_velocity,
+                                          *sb, other.position, {0,0,0});
+            if (toi_result.hit && toi_result.toi < dt) {
+                // Move body to collision time and apply bounce
+                body.position = {body.position.x + body.linear_velocity.x * (toi_result.toi - dt),
+                                 body.position.y + body.linear_velocity.y * (toi_result.toi - dt),
+                                 body.position.z + body.linear_velocity.z * (toi_result.toi - dt)};
+                // Reflect velocity
+                f32 vn = body.linear_velocity.x*toi_result.hit_normal.x +
+                         body.linear_velocity.y*toi_result.hit_normal.y +
+                         body.linear_velocity.z*toi_result.hit_normal.z;
+                if (vn < 0) {
+                    f32 rest = body.material.restitution * other.material.restitution;
+                    body.linear_velocity.x -= (1+rest)*vn*toi_result.hit_normal.x;
+                    body.linear_velocity.y -= (1+rest)*vn*toi_result.hit_normal.y;
+                    body.linear_velocity.z -= (1+rest)*vn*toi_result.hit_normal.z;
+                }
+                break; // only process first CCD hit per body
+            }
+        }
+    }
 }
 
 auto PhysicsWorld::body_count() const -> usize {

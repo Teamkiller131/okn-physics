@@ -30,6 +30,7 @@ public:
     u32 body_id = 0;
     u32 collision_mask = 0xFFFFFFFF;
     u32 collision_group = 0;
+    bool ccd_enabled = false;  // continuous collision detection for fast bodies
 
     void integrate(f32 dt);
     void apply_force(const Vec3& force, const Vec3& point);

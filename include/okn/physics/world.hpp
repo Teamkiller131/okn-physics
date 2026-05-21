@@ -10,6 +10,7 @@
 #include <okn/physics/solver/solver_pgs.hpp>
 #include <okn/physics/detection/raycast.hpp>
 #include <okn/physics/joints/joint.hpp>
+#include <okn/physics/ccd/ccd_toi.hpp>
 #include <vector>
 #include <memory>
 
@@ -49,6 +50,7 @@ private:
     SleepManager sleep_mgr_;
 
     Vec3 gravity_{0.0f, -9.81f, 0.0f};
+    CcdConfig ccd_config_{CcdMode::kConservativeAdvancement};
     std::vector<ContactManifold> prev_contacts_;  // warm-start cache
     std::vector<std::unique_ptr<Joint>> joints_;
 
