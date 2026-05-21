@@ -249,26 +249,24 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     auto box_vs_box = [&](const CollisionShapeData& a, const CollisionShapeData& b) -> bool {
         Vec3 ha = static_cast<const Box*>(a.shape_specific_data)->half_extents();
         Vec3 hb = static_cast<const Box*>(b.shape_specific_data)->half_extents();
-        // d = b - a (from A toward B)
         Vec3 d = {b.position.x-a.position.x, b.position.y-a.position.y, b.position.z-a.position.z};
-        // Overlap positive = touching; must overlap on ALL axes
         float ox = ha.x+hb.x - std::abs(d.x);
         float oy = ha.y+hb.y - std::abs(d.y);
         float oz = ha.z+hb.z - std::abs(d.z);
         if (ox <= 0.0f || oy <= 0.0f || oz <= 0.0f) return false;
-        // Find shallowest penetration axis
+        // Single axis — but prefer Y (gravity-aligned) when ox ≈ oy
+        int axis = (oy >= ox*0.9f) ? 1 : ((ox <= oz) ? 0 : 2);
         ContactPoint cp;
-        if (ox <= oy && ox <= oz) {
-            cp.penetration = ox;
-            cp.normal = {d.x > 0 ? 1.0f : -1.0f, 0, 0};
-        } else if (oy <= ox && oy <= oz) {
+        if (axis == 1) {
             cp.penetration = oy;
             cp.normal = {0, d.y > 0 ? 1.0f : -1.0f, 0};
+        } else if (axis == 0) {
+            cp.penetration = ox;
+            cp.normal = {d.x > 0 ? 1.0f : -1.0f, 0, 0};
         } else {
             cp.penetration = oz;
             cp.normal = {0, 0, d.z > 0 ? 1.0f : -1.0f};
         }
-        // Ensure normal points from B toward A (separation direction for A)
         Vec3 cd = {a.position.x-b.position.x, a.position.y-b.position.y, a.position.z-b.position.z};
         if (cd.x*cp.normal.x + cd.y*cp.normal.y + cd.z*cp.normal.z < 0)
             cp.normal = {-cp.normal.x, -cp.normal.y, -cp.normal.z};

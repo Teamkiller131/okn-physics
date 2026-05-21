@@ -347,7 +347,7 @@ void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
                     float dz = ncp.position.z - pcp.position.z;
                     float dsq = dx*dx + dy*dy + dz*dz;
                     float ndot = ncp.normal.x*pcp.normal.x + ncp.normal.y*pcp.normal.y + ncp.normal.z*pcp.normal.z;
-                    if (dsq < 0.25f && ndot > 0.7f && dsq < best_dist) {
+                    if (dsq < 4.0f && ndot > 0.3f && dsq < best_dist) {
                         best_dist = dsq;
                         best_pcp = &pcp;
                     }
