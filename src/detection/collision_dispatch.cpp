@@ -183,7 +183,7 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         Vec3 d = {pb.x-pa.x, pb.y-pa.y, pb.z-pa.z}; // pb-pa: from A toward B
         f32 dsq = d.x*d.x+d.y*d.y+d.z*d.z;
         f32 sr=r1+r2;
-        if(dsq < sr*sr && dsq > 0.000001f){
+        if(dsq <= sr*sr && dsq > 0.000001f){
             f32 dist=std::sqrt(dsq);
             ContactPoint cp;
             cp.normal={d.x/dist, d.y/dist, d.z/dist};
@@ -217,7 +217,7 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         // Check distance in local space
         Vec3 local_delta = {local_center.x-local_closest.x, local_center.y-local_closest.y, local_center.z-local_closest.z};
         float dsq=local_delta.x*local_delta.x+local_delta.y*local_delta.y+local_delta.z*local_delta.z;
-        if(dsq < r*r && dsq > 0.000001f){
+        if(dsq <= r*r && dsq > 0.000001f){
             float dist=std::sqrt(dsq);
             Vec3 local_normal = {local_delta.x/dist, local_delta.y/dist, local_delta.z/dist};
             // Transform normal back to world space
