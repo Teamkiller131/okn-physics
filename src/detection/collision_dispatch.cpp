@@ -180,7 +180,7 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     };
 
     auto add_sphere_sphere = [&](const Vec3& pa, f32 r1, const Vec3& pb, f32 r2) -> bool {
-        Vec3 d = {pa.x-pb.x, pa.y-pb.y, pa.z-pb.z};
+        Vec3 d = {pb.x-pa.x, pb.y-pa.y, pb.z-pa.z}; // pb-pa: from A toward B
         f32 dsq = d.x*d.x+d.y*d.y+d.z*d.z;
         f32 sr=r1+r2;
         if(dsq < sr*sr && dsq > 0.000001f){
