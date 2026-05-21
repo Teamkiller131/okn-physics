@@ -38,8 +38,16 @@ auto shape_distance(const ICollisionShape* sa, const Vec3& pa,
         return shape_distance(sb,pb,sa,pa);
 
     if (ta==ShapeType::kBox && tb==ShapeType::kBox) {
-        auto* a=static_cast<const Box*>(sa); auto* b=static_cast<const Box*>(sb);
-        return box_distance(pa,a->half_extents(),pb,b->half_extents());
+        // Use AABB distance — works for any rotation since world_aabb handles it
+        auto aa = sa->aabb(); auto ab = sb->aabb();
+        Vec3 wa_min={aa.min.x+pa.x, aa.min.y+pa.y, aa.min.z+pa.z};
+        Vec3 wa_max={aa.max.x+pa.x, aa.max.y+pa.y, aa.max.z+pa.z};
+        Vec3 wb_min={ab.min.x+pb.x, ab.min.y+pb.y, ab.min.z+pb.z};
+        Vec3 wb_max={ab.max.x+pb.x, ab.max.y+pb.y, ab.max.z+pb.z};
+        f32 dx = std::max(0.0f, std::max(wa_min.x-wb_max.x, wb_min.x-wa_max.x));
+        f32 dy = std::max(0.0f, std::max(wa_min.y-wb_max.y, wb_min.y-wa_max.y));
+        f32 dz = std::max(0.0f, std::max(wa_min.z-wb_max.z, wb_min.z-wa_max.z));
+        return std::sqrt(dx*dx+dy*dy+dz*dz);
     }
     // Generic AABB distance
     auto aa=sa->aabb();auto ab=sb->aabb();
