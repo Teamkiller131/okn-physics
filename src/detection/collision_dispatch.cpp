@@ -259,13 +259,14 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
         ContactPoint cp;
         if (axis == 1) {
             cp.penetration = oy;
-            cp.normal = {0, d.y > 0 ? 1.0f : -1.0f, 0};
+            // Use body positions for normal — avoids d≈0 sign instability
+            cp.normal = {0, a.position.y > b.position.y ? -1.0f : 1.0f, 0};
         } else if (axis == 0) {
             cp.penetration = ox;
-            cp.normal = {d.x > 0 ? 1.0f : -1.0f, 0, 0};
+            cp.normal = {a.position.x > b.position.x ? -1.0f : 1.0f, 0, 0};
         } else {
             cp.penetration = oz;
-            cp.normal = {0, 0, d.z > 0 ? 1.0f : -1.0f};
+            cp.normal = {0, 0, a.position.z > b.position.z ? -1.0f : 1.0f};
         }
         cp.position = {a.position.x, a.position.y, a.position.z};
         m.add_contact(cp);
