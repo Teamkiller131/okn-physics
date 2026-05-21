@@ -61,7 +61,7 @@ void Joint::solve_ball(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
         f32 eff = Cdot * kJointVelocityGain + bias;
         f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
         if (inv_m <= 0) continue;
-        f32 lambda = -eff / inv_m;
+        f32 lambda = eff / inv_m;
         // Damping
         if (lambda > kJointMaxLambda) lambda = kJointMaxLambda; if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
         if (a.type != BodyType::kStatic) {
@@ -105,7 +105,7 @@ void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     f32 eff = Cdot * kJointVelocityGain + bias;
     f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
     if (inv_m <= 0) return;
-    f32 lambda = -eff / inv_m;
+    f32 lambda = eff / inv_m;
     if (lambda > kJointMaxLambda) lambda = kJointMaxLambda;
     if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
 
@@ -144,7 +144,7 @@ void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
         f32 eff = Cdot * kJointVelocityGain + bias;
         f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
         if (inv_m <= 0) continue;
-        f32 lambda = -eff / inv_m;
+        f32 lambda = eff / inv_m;
         if (lambda > kJointMaxLambda) lambda = kJointMaxLambda; if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
         // Hard clamp: prevent any velocity accumulation
         if (lambda > kJointMaxLambda) lambda = kJointMaxLambda;
