@@ -8,6 +8,7 @@
 #include <okn/physics/detection/contact_manifold.hpp>
 #include <okn/physics/broadphase/broadphase_sap.hpp>
 #include <okn/physics/solver/solver_pgs.hpp>
+#include <okn/physics/detection/raycast.hpp>
 #include <vector>
 
 namespace okn::physics {
@@ -27,6 +28,9 @@ public:
 
     // Energy: KE(translational) + KE(rotational) + PE(gravitational)
     [[nodiscard]] auto compute_energy() const -> f32;
+
+    // Raycast against all awake bodies, returns closest hit
+    [[nodiscard]] auto raycast(const Vec3& origin, const Vec3& dir, f32 max_dist = 1e30f) const -> RaycastHit;
 
 private:
     std::vector<RigidBody> bodies_;

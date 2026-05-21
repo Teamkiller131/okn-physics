@@ -1,6 +1,10 @@
 #include <okn/physics/world.hpp>
 #include <okn/physics/dynamics/integrator.hpp>
 #include <okn/physics/physics_types.hpp>
+#include <okn/physics/shapes/sphere.hpp>
+#include <okn/physics/shapes/box.hpp>
+#include <okn/physics/shapes/capsule.hpp>
+#include <okn/physics/shapes/cylinder.hpp>
 #include <unordered_map>
 
 namespace okn::physics {
@@ -189,6 +193,58 @@ void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
 
 void PhysicsWorld::cache_contacts(const std::vector<ContactManifold>& contacts) {
     prev_contacts_ = contacts;
+}
+
+auto PhysicsWorld::raycast(const Vec3& origin, const Vec3& dir, f32 max_dist) const -> RaycastHit {
+    RaycastHit best{};
+    best.distance = max_dist;
+    for (auto& body : bodies_) {
+        if (body.asleep || body.type == BodyType::kStatic) continue; // skip statics, hit dynamics only
+        auto* shape = body.get_shape();
+        if (!shape) continue;
+        RaycastHit hit;
+        auto st = static_cast<ShapeType>(shape->type_id());
+        switch (st) {
+        case ShapeType::kSphere: {
+            auto* s = static_cast<const Sphere*>(shape);
+            hit = raycast_sphere(origin, dir, body.position, s->radius());
+            break;
+        }
+        case ShapeType::kBox: {
+            auto* b = static_cast<const Box*>(shape);
+            hit = raycast_box(origin, dir, body.position, b->half_extents(),
+                              body.rotation.x, body.rotation.y, body.rotation.z, body.rotation.w);
+            break;
+        }
+        case ShapeType::kCapsule: {
+            auto* c = static_cast<const Capsule*>(shape);
+            hit = raycast_capsule(origin, dir, body.position, c->radius(), c->half_height());
+            break;
+        }
+        case ShapeType::kCylinder: {
+            auto* c = static_cast<const Cylinder*>(shape);
+            hit = raycast_cylinder(origin, dir, body.position, c->radius(), c->half_height());
+            break;
+        }
+        case ShapeType::kCone:
+        case ShapeType::kHull:
+        case ShapeType::kMesh: {
+            // Fallback: bounding sphere from AABB
+            auto ab = shape->aabb();
+            f32 hx=(ab.max.x-ab.min.x)*0.5f, hy=(ab.max.y-ab.min.y)*0.5f, hz=(ab.max.z-ab.min.z)*0.5f;
+            f32 r = std::sqrt(hx*hx+hy*hy+hz*hz);
+            hit = raycast_sphere(origin, dir, body.position, r);
+            break;
+        }
+        default:
+            continue;
+        }
+        if (hit.hit && hit.distance < best.distance) {
+            best = hit;
+            best.body_id = body.body_id;
+        }
+    }
+    return best;
 }
 
 } // namespace okn::physics
