@@ -357,21 +357,29 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
                 RotMat rm_b_inv = {rm_b.m00, rm_b.m10, rm_b.m20,
                                     rm_b.m01, rm_b.m11, rm_b.m21,
                                     rm_b.m02, rm_b.m12, rm_b.m22};
-                // Find deepest penetrating vertex
+                // Find penetrating vertex: must be inside box on ALL axes
                 f32 best_pen = 0.0f; Vec3 best_pt, best_n;
+                Vec3 fn2[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
                 for (auto& v : verts) {
                     Vec3 wv = rotate_local_to_world(rm_h, v, hull.position);
                     Vec3 lv = rotate_world_to_local(rm_b_inv, {wv.x-other.position.x, wv.y-other.position.y, wv.z-other.position.z});
-                    // Penetration past each face: he - lv for +faces, lv - (-he) for -faces
-                    // positive = vertex is inside box past that face
-                    f32 pen[6] = {he.x-lv.x, lv.x+he.x, he.y-lv.y, lv.y+he.y, he.z-lv.z, lv.z+he.z};
-                    Vec3 fn2[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+                    // Check if vertex is inside the box
+                    if (lv.x < -he.x || lv.x > he.x) continue;
+                    if (lv.y < -he.y || lv.y > he.y) continue;
+                    if (lv.z < -he.z || lv.z > he.z) continue;
+                    // Vertex is inside → compute shallowest penetration (closest face)
+                    f32 gaps[6] = {he.x-lv.x, lv.x+he.x, he.y-lv.y, lv.y+he.y, he.z-lv.z, lv.z+he.z};
+                    // Find the face with smallest positive gap
+                    f32 min_gap = 1e30f; int best_fi = -1;
                     for (int fi=0; fi<6; fi++) {
-                        if (pen[fi] > best_pen) {
-                            best_pen = pen[fi];
-                            best_pt = wv;
-                            best_n = rotate_local_to_world(rm_b, fn2[fi], {0,0,0});
+                        if (gaps[fi] > 0 && gaps[fi] < min_gap) {
+                            min_gap = gaps[fi]; best_fi = fi;
                         }
+                    }
+                    if (best_fi >= 0 && min_gap > best_pen) {
+                        best_pen = min_gap;
+                        best_pt = wv;
+                        best_n = rotate_local_to_world(rm_b, fn2[best_fi], {0,0,0});
                     }
                 }
                 if (best_pen > 0.0f) {
