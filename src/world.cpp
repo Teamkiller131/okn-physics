@@ -1,3 +1,4 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include <okn/physics/world.hpp>
 #include <okn/physics/dynamics/integrator.hpp>
 #include <okn/physics/physics_types.hpp>
@@ -42,6 +43,23 @@ auto PhysicsWorld::get_body(u32 body_id) -> RigidBody* {
 }
 
 void PhysicsWorld::step(f32 dt) {
+    static int step_count = 0;
+    bool dbg = (++step_count <= 3);
+    if (dbg) {
+        FILE* f=fopen("C:\\Temp\\phys_step.log","a");
+        int dyn=0,stc=0,asleep=0;
+        for(auto&b:bodies_){if(b.type==BodyType::kDynamic)dyn++;else stc++;if(b.asleep)asleep++;}
+        fprintf(f,"step #%d dt=%.4f bodies=%zu dyn=%d stc=%d asleep=%d gravity=(%.1f,%.1f,%.1f)\n",
+            step_count,dt,bodies_.size(),dyn,stc,asleep,gravity_.x,gravity_.y,gravity_.z);
+        for(auto&b:bodies_){
+            if(b.type==BodyType::kDynamic&&!b.asleep){
+                fprintf(f,"  B%u pos(%.2f,%.2f) vel(%.2f,%.2f) force(%.2f,%.2f) mass=%.2f invm=%.2f\n",
+                    b.body_id,b.position.x,b.position.y,b.linear_velocity.x,b.linear_velocity.y,
+                    b.force_accumulator.x,b.force_accumulator.y,b.mass,b.inv_mass);
+            }
+        }
+        fclose(f);
+    }
     for (auto& body : bodies_) {
         if (body.type == BodyType::kDynamic && !body.asleep) {
             body.apply_force(gravity_ * body.mass, body.position);
@@ -59,7 +77,7 @@ void PhysicsWorld::step(f32 dt) {
     integrate_step(dt, contacts);
 
     // Solve joints — apply multiple iterations for convergence
-    for (u32 iter = 0; iter < 10; ++iter) {
+    for (u32 iter = 0; iter < 1; ++iter) {
         for (auto& joint : joints_) {
             if (joint) joint->solve(dt);
         }

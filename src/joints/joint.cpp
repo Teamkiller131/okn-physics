@@ -18,8 +18,8 @@ Joint::~Joint() = default;
 // ═══════════════════════════════════════════════════════════
 
 namespace {
-constexpr f32 kJointBaumgarte = 1.0f;
-constexpr f32 kJointDamping = 0.2f;
+constexpr f32 kJointStiffness = 1.0f;  // very soft spring
+constexpr f32 kJointDamping = 10.0f;  // heavy damping
 
 auto get_bodies(PhysicsWorld& w, u32 a, u32 b, RigidBody*& ba, RigidBody*& bb) -> bool {
     ba = w.get_body(a); bb = w.get_body(b);
@@ -55,14 +55,14 @@ void Joint::solve_ball(RigidBody& a, RigidBody& b, f32 dt) {
         f32 Cdot = (i==0)?(b.linear_velocity.x-a.linear_velocity.x)
                         :(i==1)?(b.linear_velocity.y-a.linear_velocity.y)
                                :(b.linear_velocity.z-a.linear_velocity.z);
-        // Baumgarte: Cdot + (beta/dt)*C = 0
-        f32 bias = kJointBaumgarte * C / dt;
+        // Spring-damper: bias = stiffness * C, no /dt explosion
+        f32 bias = kJointStiffness * C;
         f32 eff = Cdot + bias;
         f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
         if (inv_m <= 0) continue;
         f32 lambda = -eff / inv_m;
         // Damping
-        lambda *= (1.0f - kJointDamping);
+        lambda *= (1.0f / (1.0f + kJointDamping * dt));
         if (a.type != BodyType::kStatic) {
             if (i==0) a.linear_velocity.x -= lambda*a.inv_mass;
             else if (i==1) a.linear_velocity.y -= lambda*a.inv_mass;
@@ -100,12 +100,12 @@ void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) {
     f32 Cdot = (a.linear_velocity.x-b.linear_velocity.x)*n.x
              + (a.linear_velocity.y-b.linear_velocity.y)*n.y
              + (a.linear_velocity.z-b.linear_velocity.z)*n.z;
-    f32 bias = kJointBaumgarte * C / dt;
+    f32 bias = kJointStiffness * C;
     f32 eff = Cdot + bias;
     f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
     if (inv_m <= 0) return;
     f32 lambda = -eff / inv_m;
-    lambda *= (1.0f - kJointDamping);
+    lambda *= (1.0f / (1.0f + kJointDamping * dt));
 
     Vec3 imp = {n.x*lambda, n.y*lambda, n.z*lambda};
     if (a.type != BodyType::kStatic) {
@@ -138,12 +138,12 @@ void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) {
         f32 Cdot = (a.linear_velocity.x-b.linear_velocity.x)*n.x
                  + (a.linear_velocity.y-b.linear_velocity.y)*n.y
                  + (a.linear_velocity.z-b.linear_velocity.z)*n.z;
-        f32 bias = kJointBaumgarte * C / dt;
+        f32 bias = kJointStiffness * C;
         f32 eff = Cdot + bias;
         f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
         if (inv_m <= 0) continue;
         f32 lambda = -eff / inv_m;
-        lambda *= (1.0f - kJointDamping);
+        lambda *= (1.0f / (1.0f + kJointDamping * dt));
         if (a.type != BodyType::kStatic) {
             a.linear_velocity.x -= n.x*lambda*a.inv_mass;
             a.linear_velocity.y -= n.y*lambda*a.inv_mass;
@@ -169,7 +169,7 @@ void Joint::solve_fixed(RigidBody& a, RigidBody& b, f32 dt) {
                   + (b.type==BodyType::kStatic?0:b.inv_inertia_tensor.x);
         if (inv_i <= 0) continue;
         f32 lambda = -Cdot / inv_i;
-        lambda *= (1.0f - kJointDamping);
+        lambda *= (1.0f / (1.0f + kJointDamping * dt));
         if (a.type != BodyType::kStatic) {
             if (i==0) a.angular_velocity.x -= lambda*a.inv_inertia_tensor.x;
             else if (i==1) a.angular_velocity.y -= lambda*a.inv_inertia_tensor.y;
