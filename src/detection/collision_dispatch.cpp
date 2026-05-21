@@ -362,8 +362,9 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
                 for (auto& v : verts) {
                     Vec3 wv = rotate_local_to_world(rm_h, v, hull.position);
                     Vec3 lv = rotate_world_to_local(rm_b_inv, {wv.x-other.position.x, wv.y-other.position.y, wv.z-other.position.z});
-                    // Penetration past each face: positive = inside box
-                    f32 pen[6] = {lv.x-he.x, -he.x-lv.x, lv.y-he.y, -he.y-lv.y, lv.z-he.z, -he.z-lv.z};
+                    // Penetration past each face: he - lv for +faces, lv - (-he) for -faces
+                    // positive = vertex is inside box past that face
+                    f32 pen[6] = {he.x-lv.x, lv.x+he.x, he.y-lv.y, lv.y+he.y, he.z-lv.z, lv.z+he.z};
                     Vec3 fn2[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
                     for (int fi=0; fi<6; fi++) {
                         if (pen[fi] > best_pen) {
