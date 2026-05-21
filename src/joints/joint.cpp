@@ -89,7 +89,7 @@ void Joint::solve_hinge(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     // TODO: proper angular hinge constraint with quaternion alignment
 }
 
-// ── Distance joint: |pa - pb| = rest_length ───────────
+// ── Distance joint: rigid min-distance constraint (like contact) ──
 void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     Vec3 delta = {b.position.x-a.position.x, b.position.y-a.position.y, b.position.z-a.position.z};
     f32 dist = std::sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z);
@@ -97,17 +97,32 @@ void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     f32 rest = desc_.min_limit > 0 ? desc_.min_limit : 1.0f;
     Vec3 n = {delta.x/dist, delta.y/dist, delta.z/dist};
 
-    f32 C = dist - rest;
-    f32 Cdot = (a.linear_velocity.x-b.linear_velocity.x)*n.x
-             + (a.linear_velocity.y-b.linear_velocity.y)*n.y
-             + (a.linear_velocity.z-b.linear_velocity.z)*n.z;
-    f32 bias = kJointStiffness * C;
-    f32 eff = Cdot * kJointVelocityGain + bias;
+    f32 C = rest - dist; // positive = balls too close (violation)
+    if (C <= 0 && accumulated_lambda_ <= 0) return; // no violation, no support
+
+    // Relative velocity: positive = separating, negative = approaching
+    f32 Cdot = (b.linear_velocity.x-a.linear_velocity.x)*n.x
+             + (b.linear_velocity.y-a.linear_velocity.y)*n.y
+             + (b.linear_velocity.z-a.linear_velocity.z)*n.z;
+
+    // Baumgarte: Cdot + beta/dt * max(C,0) >= 0
+    f32 bias = 0;
+    if (C > 0) { bias = 0.3f * C / dt; if (bias > 5.0f) bias = 5.0f; }
+    f32 eff = Cdot + bias;
+
+    // Effective mass
     f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
     if (inv_m <= 0) return;
+
+    // Impulse magnitude — only push apart (lambda >= 0), like contact
     f32 lambda = eff / inv_m;
-    if (lambda > kJointMaxLambda) lambda = kJointMaxLambda;
-    if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
+
+    // Warm-start: accumulate across frames, clamp to non-negative
+    f32 old_lambda = accumulated_lambda_;
+    accumulated_lambda_ = std::max(0.0f, old_lambda + lambda);
+    lambda = accumulated_lambda_ - old_lambda;
+
+    if (lambda <= 0 && C <= 0) return;
 
     Vec3 imp = {n.x*lambda, n.y*lambda, n.z*lambda};
     if (a.type != BodyType::kStatic) {
