@@ -60,22 +60,33 @@ void PgsSolver::solve(const std::vector<RigidBody*>& island,
         for (auto* b : island) { if(b->body_id==manifold->body_a)ba=b; if(b->body_id==manifold->body_b)bb=b; }
         if(!ba||!bb)continue;
         for(auto& cp:manifold->points){
-            if(cp.accumulated_normal_impulse <= 0.001f) continue;
-            // Compute relative velocity at contact
+            if(cp.accumulated_normal_impulse <= 0.0f) continue; // any support force → enforce
+            // 1. Velocity clamp: zero out approach component
             Vec3 ra = {cp.position.x-ba->position.x, cp.position.y-ba->position.y, cp.position.z-ba->position.z};
             Vec3 rb = {cp.position.x-bb->position.x, cp.position.y-bb->position.y, cp.position.z-bb->position.z};
             Vec3 va = ba->linear_velocity + Vec3::cross(ba->angular_velocity, ra);
             Vec3 vb = bb->linear_velocity + Vec3::cross(bb->angular_velocity, rb);
-            Vec3 rv = {vb.x-va.x, vb.y-va.y, vb.z-va.z};
-            f32 vn = Vec3::dot(rv, cp.normal);
-            if (vn >= 0.0f) continue; // separating or stationary, OK
-            // Zero out the approaching component — cannot cross contact plane
-            f32 ia = (ba->type==BodyType::kStatic)?0:ba->inv_mass;
-            f32 ib = (bb->type==BodyType::kStatic)?0:bb->inv_mass;
-            f32 isum = ia+ib; if(isum<=0) continue;
-            Vec3 impulse = {cp.normal.x * (-vn/isum), cp.normal.y * (-vn/isum), cp.normal.z * (-vn/isum)};
-            if(ba->type!=BodyType::kStatic){ba->linear_velocity.x-=impulse.x*ba->inv_mass;ba->linear_velocity.y-=impulse.y*ba->inv_mass;ba->linear_velocity.z-=impulse.z*ba->inv_mass;}
-            if(bb->type!=BodyType::kStatic){bb->linear_velocity.x+=impulse.x*bb->inv_mass;bb->linear_velocity.y+=impulse.y*bb->inv_mass;bb->linear_velocity.z+=impulse.z*bb->inv_mass;}
+            f32 vn = (vb.x-va.x)*cp.normal.x + (vb.y-va.y)*cp.normal.y + (vb.z-va.z)*cp.normal.z;
+            if (vn < 0.0f) {
+                f32 ia = (ba->type==BodyType::kStatic)?0:ba->inv_mass;
+                f32 ib = (bb->type==BodyType::kStatic)?0:bb->inv_mass;
+                f32 isum = ia+ib; if(isum>0){
+                    Vec3 imp = {cp.normal.x*(-vn/isum), cp.normal.y*(-vn/isum), cp.normal.z*(-vn/isum)};
+                    if(ba->type!=BodyType::kStatic){ba->linear_velocity.x-=imp.x*ba->inv_mass;ba->linear_velocity.y-=imp.y*ba->inv_mass;ba->linear_velocity.z-=imp.z*ba->inv_mass;}
+                    if(bb->type!=BodyType::kStatic){bb->linear_velocity.x+=imp.x*bb->inv_mass;bb->linear_velocity.y+=imp.y*bb->inv_mass;bb->linear_velocity.z+=imp.z*bb->inv_mass;}
+                }
+            }
+            // 2. Position push: prevent integrator drift
+            f32 pen = cp.penetration - config_.slop;
+            if (pen > 0.0f) {
+                f32 corr = (pen < 0.01f) ? pen : 0.01f;
+                f32 ia = (ba->type==BodyType::kStatic)?0:ba->inv_mass;
+                f32 ib = (bb->type==BodyType::kStatic)?0:bb->inv_mass;
+                f32 isum = ia+ib; if(isum>0){
+                    if(ba->type!=BodyType::kStatic){float w=ia/isum;ba->position.x-=cp.normal.x*corr*w;ba->position.y-=cp.normal.y*corr*w;ba->position.z-=cp.normal.z*corr*w;}
+                    if(bb->type!=BodyType::kStatic){float w=ib/isum;bb->position.x+=cp.normal.x*corr*w;bb->position.y+=cp.normal.y*corr*w;bb->position.z+=cp.normal.z*corr*w;}
+                }
+            }
         }
     }
     // ── Phase 5: Micro position projection (prevents drift) ──
