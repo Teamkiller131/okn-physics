@@ -1,4 +1,5 @@
 #define _CRT_SECURE_NO_WARNINGS
+#include <cstdio>
 #include <okn/physics/world.hpp>
 #include <okn/physics/dynamics/integrator.hpp>
 #include <okn/physics/physics_types.hpp>
@@ -95,11 +96,29 @@ void PhysicsWorld::step(f32 dt) {
 
     cache_contacts(contacts);       // save for next frame
 
-    // ══ CCD: sweep fast-moving bodies against statics ══════
+    // ══ CCD ─══════════════════════════════════════════════
+    static int ccd_frame = 0;
+    ccd_frame++;
+    bool ccd_dbg = (ccd_frame <= 2);
+    if (ccd_dbg) {
+        FILE* f = fopen("C:\\Temp\\phys_step.log", "a");
+        if (f) {
+            fprintf(f, "CCD_F%d dyn=%zu\n", ccd_frame, bodies_.size());
+            for (auto& body : bodies_) {
+                fprintf(f, "  B%u: ccd=%d dyn=%d asleep=%d spd=%.2f\n",
+                    body.body_id, body.ccd_enabled?1:0,
+                    body.type==BodyType::kDynamic?1:0, body.asleep?1:0,
+                    body.linear_velocity.length());
+            }
+            fclose(f);
+        }
+    }
+
     for (auto& body : bodies_) {
         if (!body.ccd_enabled || body.type != BodyType::kDynamic || body.asleep) continue;
-        f32 spd = body.linear_velocity.length();
-        if (spd < 0.5f) continue; // only CCD for fast bodies
+        float spd = body.linear_velocity.length();
+        // CCD always on — low-velocity bodies can tunnel through thin geometry
+        (void)spd;
 
         CcdToi ccd(ccd_config_);
         for (auto& other : bodies_) {
@@ -127,9 +146,9 @@ void PhysicsWorld::step(f32 dt) {
                     body.linear_velocity.z -= (1+rest)*vn*toi_result.hit_normal.z;
                 }
                 break; // only process first CCD hit per body
-            }
         }
     }
+}
 }
 
 auto PhysicsWorld::body_count() const -> usize {
