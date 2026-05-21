@@ -58,6 +58,13 @@ void PhysicsWorld::step(f32 dt) {
 
     integrate_step(dt, contacts);
 
+    // Solve joints — apply multiple iterations for convergence
+    for (u32 iter = 0; iter < 10; ++iter) {
+        for (auto& joint : joints_) {
+            if (joint) joint->solve(dt);
+        }
+    }
+
     cache_contacts(contacts);       // save for next frame
 }
 
@@ -193,6 +200,19 @@ void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
 
 void PhysicsWorld::cache_contacts(const std::vector<ContactManifold>& contacts) {
     prev_contacts_ = contacts;
+}
+
+auto PhysicsWorld::create_joint(const JointDesc& desc) -> Joint* {
+    auto j = std::make_unique<Joint>(*this, desc);
+    Joint* ptr = j.get();
+    joints_.push_back(std::move(j));
+    return ptr;
+}
+
+void PhysicsWorld::destroy_joint(Joint* joint) {
+    auto it = std::find_if(joints_.begin(), joints_.end(),
+        [joint](auto& j) { return j.get() == joint; });
+    if (it != joints_.end()) joints_.erase(it);
 }
 
 auto PhysicsWorld::raycast(const Vec3& origin, const Vec3& dir, f32 max_dist) const -> RaycastHit {

@@ -9,7 +9,9 @@
 #include <okn/physics/broadphase/broadphase_sap.hpp>
 #include <okn/physics/solver/solver_pgs.hpp>
 #include <okn/physics/detection/raycast.hpp>
+#include <okn/physics/joints/joint.hpp>
 #include <vector>
+#include <memory>
 
 namespace okn::physics {
 
@@ -25,6 +27,10 @@ public:
 
     void set_gravity(const Vec3& g) { gravity_ = g; }
     auto body_count() const -> usize;
+
+    // Joints
+    auto create_joint(const JointDesc& desc) -> Joint*;
+    void destroy_joint(Joint* joint);
 
     // Energy: KE(translational) + KE(rotational) + PE(gravitational)
     [[nodiscard]] auto compute_energy() const -> f32;
@@ -44,6 +50,7 @@ private:
 
     Vec3 gravity_{0.0f, -9.81f, 0.0f};
     std::vector<ContactManifold> prev_contacts_;  // warm-start cache
+    std::vector<std::unique_ptr<Joint>> joints_;
 
     void broadphase_step(std::vector<std::pair<u32, u32>>& pairs);
     void narrowphase_step(const std::vector<std::pair<u32, u32>>& pairs,

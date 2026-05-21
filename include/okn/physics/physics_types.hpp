@@ -37,6 +37,6 @@ public:
     [[nodiscard]] virtual auto aabb() const -> Aabb = 0;
 };
 
-enum class JointType : u32 { kBall = 0, kHinge = 1, kSlider = 2 };
+enum class JointType : u32 { kBall = 0, kHinge = 1, kSlider = 2, kDistance = 3, kFixed = 4 };
 
 } // namespace okn::physics

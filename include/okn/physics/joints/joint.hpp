@@ -2,9 +2,12 @@
 
 #include <okn/physics/physics_types.hpp>
 #include <okn/math/algebra/vec3.hpp>
+#include <vector>
+#include <memory>
 
 namespace okn::physics {
 
+class RigidBody;
 class PhysicsWorld;
 
 struct JointDesc {
@@ -21,14 +24,25 @@ class Joint {
 public:
     Joint(PhysicsWorld& world, const JointDesc& desc);
     ~Joint();
-    auto is_valid() const -> bool { return body_a_ != 0 && body_b_ != 0; }
+    auto is_valid() const -> bool { return body_a_ != body_b_ || body_a_ != 0; }
     auto type() const -> JointType { return desc_.type; }
+    auto body_a() const -> u32 { return body_a_; }
+    auto body_b() const -> u32 { return body_b_; }
+
+    // Solve velocity-level constraint with Baumgarte stabilization
+    void solve(f32 dt);
 
 private:
     PhysicsWorld* world_;
     JointDesc desc_;
     u32 body_a_ = 0;
     u32 body_b_ = 0;
+
+    void solve_ball(RigidBody& a, RigidBody& b, f32 dt);
+    void solve_hinge(RigidBody& a, RigidBody& b, f32 dt);
+    void solve_distance(RigidBody& a, RigidBody& b, f32 dt);
+    void solve_slider(RigidBody& a, RigidBody& b, f32 dt);
+    void solve_fixed(RigidBody& a, RigidBody& b, f32 dt);
 };
 
 } // namespace okn::physics
