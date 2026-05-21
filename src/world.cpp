@@ -338,25 +338,10 @@ void PhysicsWorld::warm_start_contacts(std::vector<ContactManifold>& contacts) {
         if (it == prev_by_body.end()) continue;
 
         for (auto* pc : it->second) {
-            for (auto& ncp : nc.points) {
-                f32 best_dist = 1e30f;
-                ContactPoint* best_pcp = nullptr;
-                for (auto& pcp : pc->points) {
-                    float dx = ncp.position.x - pcp.position.x;
-                    float dy = ncp.position.y - pcp.position.y;
-                    float dz = ncp.position.z - pcp.position.z;
-                    float dsq = dx*dx + dy*dy + dz*dz;
-                    float ndot = ncp.normal.x*pcp.normal.x + ncp.normal.y*pcp.normal.y + ncp.normal.z*pcp.normal.z;
-                    if (dsq < 4.0f && ndot > 0.3f && dsq < best_dist) {
-                        best_dist = dsq;
-                        best_pcp = &pcp;
-                    }
-                }
-                if (best_pcp) {
-                    ncp.accumulated_normal_impulse = best_pcp->accumulated_normal_impulse;
-                }
+            // Direct body-pair warm-start: copy accumulated without point matching
+            for (size_t i = 0; i < nc.points.size() && i < pc->points.size(); i++) {
+                nc.points[i].accumulated_normal_impulse = pc->points[i].accumulated_normal_impulse;
             }
-            if (!nc.points.empty() && nc.points[0].accumulated_normal_impulse > 0) break;
         }
     }
 }
