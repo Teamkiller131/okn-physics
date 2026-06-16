@@ -275,3 +275,96 @@ TEST_CASE("golden: fixed joint holds bodies rigid") {
     CHECK_MESSAGE(rel < 0.30f, "fixed joint bodies not rigid: relvel=", rel);
     CHECK_MESSAGE(speed(pb) < 3.0f, "fixed joint velocity exploded: |v|=", speed(pb));
 }
+
+// KNOWN LIMITATION (marked may_fail so it does not red the suite): a box resting
+// with partial horizontal overlap (COM over the support) should stay stacked, but
+// the current single-pass PGS cannot hold the off-centre contact torque — the pair
+// tips ~45deg and slides apart. Tracked as the Phase-2 solver upgrade (TGS: split
+// velocity/position passes, contact-ID warm starting). Re-enable as a hard test
+// once that lands. Exercises clipped-manifold reduction + off-centre stacking.
+TEST_CASE("golden: offset box stack stays put" * doctest::may_fail()) {
+    PhysicsWorld world;
+    world.set_gravity({0.0f, -9.81f, 0.0f});
+
+    Box ground_shape{Vec3{50.0f, 0.5f, 50.0f}};
+    RigidBody ground;
+    ground.type = BodyType::kStatic; ground.position = {0.0f, -0.5f, 0.0f};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    world.create_body(ground);
+
+    Box box_shape{Vec3{0.5f, 0.5f, 0.5f}};
+    RigidBody b0 = dynamic_at({0.0f, 0.6f, 0.0f}); b0.set_shape(&box_shape);
+    RigidBody b1 = dynamic_at({0.3f, 1.6f, 0.0f}); b1.set_shape(&box_shape);  // shifted +0.3 x
+    u32 i0 = world.create_body(b0);
+    u32 i1 = world.create_body(b1);
+
+    run(world, 400);
+
+    auto* p0 = world.get_body(i0);
+    auto* p1 = world.get_body(i1);
+    REQUIRE(p0 != nullptr); REQUIRE(p1 != nullptr);
+    CHECK_MESSAGE(p1->position.y > p0->position.y, "offset stack collapsed (order)");
+    CHECK_MESSAGE(std::abs(p0->position.y - 0.5f) < 0.20f, "bottom box off height: y=", p0->position.y);
+    CHECK_MESSAGE(p1->position.y > 1.20f, "top box sank: y=", p1->position.y);
+    CHECK_MESSAGE(speed(p1) < 0.20f, "offset stack not settled: |v|=", speed(p1));
+}
+
+// A heavy box (10x mass) resting on a light box must not crush it through the
+// ground — a solver mass-ratio stress test.
+TEST_CASE("golden: heavy box rests on light box") {
+    PhysicsWorld world;
+    world.set_gravity({0.0f, -9.81f, 0.0f});
+
+    Box ground_shape{Vec3{50.0f, 0.5f, 50.0f}};
+    RigidBody ground;
+    ground.type = BodyType::kStatic; ground.position = {0.0f, -0.5f, 0.0f};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    world.create_body(ground);
+
+    Box box_shape{Vec3{0.5f, 0.5f, 0.5f}};
+    RigidBody light = dynamic_at({0.0f, 0.5f, 0.0f}); light.set_shape(&box_shape);
+    RigidBody heavy = dynamic_at({0.0f, 1.5f, 0.0f});
+    heavy.mass = 10.0f; heavy.inv_mass = 0.1f;
+    heavy.inertia_tensor = Vec3{10.0f, 10.0f, 10.0f};
+    heavy.inv_inertia_tensor = Vec3{0.1f, 0.1f, 0.1f};
+    heavy.set_shape(&box_shape);
+    u32 il = world.create_body(light);
+    u32 ih = world.create_body(heavy);
+
+    run(world, 500);
+
+    auto* pl = world.get_body(il);
+    auto* ph = world.get_body(ih);
+    REQUIRE(pl != nullptr); REQUIRE(ph != nullptr);
+    CHECK_MESSAGE(ph->position.y > pl->position.y, "heavy box punched through light box");
+    CHECK_MESSAGE(pl->position.y > 0.30f, "light box crushed through ground: y=", pl->position.y);
+    CHECK_MESSAGE(speed(pl) < 0.30f, "mass-ratio stack not settled: |v|=", speed(pl));
+}
+
+// A box dropped tilted 30 degrees (COM over its base) must rock back flat and
+// come to rest, not tunnel or explode. Exercises the OBB edge contact path.
+TEST_CASE("golden: tilted box settles") {
+    PhysicsWorld world;
+    world.set_gravity({0.0f, -9.81f, 0.0f});
+
+    Box ground_shape{Vec3{50.0f, 0.5f, 50.0f}};
+    RigidBody ground;
+    ground.type = BodyType::kStatic; ground.position = {0.0f, -0.5f, 0.0f};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    world.create_body(ground);
+
+    Box box_shape{Vec3{0.5f, 0.5f, 0.5f}};
+    RigidBody body = dynamic_at({0.0f, 1.5f, 0.0f});
+    // 30 deg about Z: quat = (0, 0, sin(15deg), cos(15deg))
+    body.rotation = okn::math::Quat{0.0f, 0.0f, 0.2588190f, 0.9659258f};
+    body.set_shape(&box_shape);
+    u32 id = world.create_body(body);
+
+    run(world, 500);
+
+    auto* b = world.get_body(id);
+    REQUIRE(b != nullptr);
+    CHECK_MESSAGE(b->position.y > 0.30f, "tilted box sank/tunneled: y=", b->position.y);
+    CHECK_MESSAGE(b->position.y < 1.00f, "tilted box hovering: y=", b->position.y);
+    CHECK_MESSAGE(speed(b) < 0.30f, "tilted box never settled: |v|=", speed(b));
+}
