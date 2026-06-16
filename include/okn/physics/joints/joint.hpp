@@ -38,6 +38,7 @@ private:
     u32 body_a_ = 0;
     u32 body_b_ = 0;
     f32 accumulated_lambda_ = 0; // warm-start impulse across frames
+    Vec3 rest_offset_{};         // (pos_b - pos_a) captured at creation (for fixed joint)
 
     void solve_ball(RigidBody& a, RigidBody& b, f32 dt);
     void solve_hinge(RigidBody& a, RigidBody& b, f32 dt);

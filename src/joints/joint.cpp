@@ -9,6 +9,15 @@ Joint::Joint(PhysicsWorld& world, const JointDesc& desc)
     : world_(&world), desc_(desc) {
     body_a_ = desc.body_a;
     body_b_ = desc.body_b;
+    // Capture the rest relative position so a fixed joint maintains the initial
+    // offset rather than yanking the bodies coincident.
+    RigidBody* a = world.get_body(body_a_);
+    RigidBody* b = world.get_body(body_b_);
+    if (a && b) {
+        rest_offset_ = {b->position.x - a->position.x,
+                        b->position.y - a->position.y,
+                        b->position.z - a->position.z};
+    }
 }
 
 Joint::~Joint() = default;
@@ -89,37 +98,32 @@ void Joint::solve_hinge(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     // TODO: proper angular hinge constraint with quaternion alignment
 }
 
-// ── Distance joint: rigid min-distance constraint (like contact) ──
-void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
+// ── Distance joint: bilateral rigid constraint to a rest length ──
+// Drives the inter-body distance toward `rest` from BOTH sides (pulls together
+// when too far, pushes apart when too close). The previous version only resisted
+// compression, so two bodies started apart never moved.
+void Joint::solve_distance(RigidBody& a, RigidBody& b, f32 dt) {
     Vec3 delta = {b.position.x-a.position.x, b.position.y-a.position.y, b.position.z-a.position.z};
     f32 dist = std::sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z);
     if (dist < 0.0001f) return;
     f32 rest = desc_.min_limit > 0 ? desc_.min_limit : 1.0f;
-    Vec3 n = {delta.x/dist, delta.y/dist, delta.z/dist};
+    Vec3 n = {delta.x/dist, delta.y/dist, delta.z/dist};  // from A toward B
 
-    f32 C = rest - dist; // positive = balls too close (violation)
-    if (C <= 0 && accumulated_lambda_ <= 0) return; // no violation, no support
+    f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
+    if (inv_m <= 0) return;
 
-    // Relative velocity: positive = separating, negative = approaching
+    // C = current - rest (signed). Velocity along n: + separating, - approaching.
+    f32 C = dist - rest;
     f32 Cdot = (b.linear_velocity.x-a.linear_velocity.x)*n.x
              + (b.linear_velocity.y-a.linear_velocity.y)*n.y
              + (b.linear_velocity.z-a.linear_velocity.z)*n.z;
 
-    // Baumgarte: Cdot + beta/dt * max(C,0) >= 0
-    f32 bias = 0;
-    if (C > 0) { bias = 0.01f * C / dt; if (bias > 0.5f) bias = 0.5f; }
-    f32 eff = Cdot + bias;
-
-    // Effective mass
-    f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
-    if (inv_m <= 0) return;
-
-    // Impulse magnitude — only push apart (lambda >= 0), like contact
-    f32 lambda = eff / inv_m;
-    // Hard cap per step — no accumulation
-    const f32 MAX_LAMBDA = 0.3f;
-    if (lambda > MAX_LAMBDA) lambda = MAX_LAMBDA;
-    if (lambda < -MAX_LAMBDA) lambda = -MAX_LAMBDA;
+    // Velocity solve with Baumgarte position correction. After the impulse the
+    // relative normal velocity equals -bias, so position closes by beta*C per
+    // step (geometric convergence, no energy accumulation).
+    const f32 beta = 0.2f;
+    f32 bias = (beta / dt) * C;
+    f32 lambda = -(Cdot + bias) / inv_m;
 
     Vec3 imp = {n.x*lambda, n.y*lambda, n.z*lambda};
     if (a.type != BodyType::kStatic) {
@@ -174,28 +178,56 @@ void Joint::solve_slider(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
     }
 }
 
-// ── Fixed joint: all 6 DOFs locked ────────────────────
-void Joint::solve_fixed(RigidBody& a, RigidBody& b, f32 dt) { (void)dt;
-    solve_ball(a, b, dt); // lock position
-    // Lock rotation: zero relative angular velocity
+// ── Fixed joint: lock all 6 DOFs at the rest offset ───
+// Maintains the relative position captured at creation (rest_offset_) and locks
+// relative linear + angular velocity, so the two bodies move as one rigid unit.
+// Does NOT reuse solve_ball, which seeks coincidence and would inject a huge
+// Baumgarte velocity to close any initial gap.
+void Joint::solve_fixed(RigidBody& a, RigidBody& b, f32 dt) {
+    const f32 beta = 0.2f;
+
+    // Linear: drive (pos_b - pos_a) toward rest_offset_ and zero relative velocity.
+    f32 inv_m = (a.type==BodyType::kStatic?0:a.inv_mass) + (b.type==BodyType::kStatic?0:b.inv_mass);
+    if (inv_m > 0) {
+        for (int i = 0; i < 3; i++) {
+            f32 pa = (i==0)?a.position.x:(i==1)?a.position.y:a.position.z;
+            f32 pb = (i==0)?b.position.x:(i==1)?b.position.y:b.position.z;
+            f32 off = (i==0)?rest_offset_.x:(i==1)?rest_offset_.y:rest_offset_.z;
+            f32 C = (pb - pa) - off;
+            f32 va = (i==0)?a.linear_velocity.x:(i==1)?a.linear_velocity.y:a.linear_velocity.z;
+            f32 vb = (i==0)?b.linear_velocity.x:(i==1)?b.linear_velocity.y:b.linear_velocity.z;
+            f32 P = -((vb - va) + (beta/dt)*C) / inv_m;
+            if (a.type != BodyType::kStatic) {
+                if (i==0) a.linear_velocity.x -= P*a.inv_mass;
+                else if (i==1) a.linear_velocity.y -= P*a.inv_mass;
+                else a.linear_velocity.z -= P*a.inv_mass;
+            }
+            if (b.type != BodyType::kStatic) {
+                if (i==0) b.linear_velocity.x += P*b.inv_mass;
+                else if (i==1) b.linear_velocity.y += P*b.inv_mass;
+                else b.linear_velocity.z += P*b.inv_mass;
+            }
+        }
+    }
+
+    // Angular: zero relative angular velocity (per-axis inverse inertia).
     for (int i = 0; i < 3; i++) {
-        f32 Cdot = (i==0)?(a.angular_velocity.x-b.angular_velocity.x)
-                        :(i==1)?(a.angular_velocity.y-b.angular_velocity.y)
-                               :(a.angular_velocity.z-b.angular_velocity.z);
-        f32 inv_i = (a.type==BodyType::kStatic?0:a.inv_inertia_tensor.x)
-                  + (b.type==BodyType::kStatic?0:b.inv_inertia_tensor.x);
+        f32 wa = (i==0)?a.angular_velocity.x:(i==1)?a.angular_velocity.y:a.angular_velocity.z;
+        f32 wb = (i==0)?b.angular_velocity.x:(i==1)?b.angular_velocity.y:b.angular_velocity.z;
+        f32 ia = (a.type==BodyType::kStatic)?0:((i==0)?a.inv_inertia_tensor.x:(i==1)?a.inv_inertia_tensor.y:a.inv_inertia_tensor.z);
+        f32 ib = (b.type==BodyType::kStatic)?0:((i==0)?b.inv_inertia_tensor.x:(i==1)?b.inv_inertia_tensor.y:b.inv_inertia_tensor.z);
+        f32 inv_i = ia + ib;
         if (inv_i <= 0) continue;
-        f32 lambda = -Cdot / inv_i;
-        if (lambda > kJointMaxLambda) lambda = kJointMaxLambda; if (lambda < -kJointMaxLambda) lambda = -kJointMaxLambda;
+        f32 P = -(wb - wa) / inv_i;
         if (a.type != BodyType::kStatic) {
-            if (i==0) a.angular_velocity.x -= lambda*a.inv_inertia_tensor.x;
-            else if (i==1) a.angular_velocity.y -= lambda*a.inv_inertia_tensor.y;
-            else a.angular_velocity.z -= lambda*a.inv_inertia_tensor.z;
+            if (i==0) a.angular_velocity.x -= P*ia;
+            else if (i==1) a.angular_velocity.y -= P*ia;
+            else a.angular_velocity.z -= P*ia;
         }
         if (b.type != BodyType::kStatic) {
-            if (i==0) b.angular_velocity.x += lambda*b.inv_inertia_tensor.x;
-            else if (i==1) b.angular_velocity.y += lambda*b.inv_inertia_tensor.y;
-            else b.angular_velocity.z += lambda*b.inv_inertia_tensor.z;
+            if (i==0) b.angular_velocity.x += P*ib;
+            else if (i==1) b.angular_velocity.y += P*ib;
+            else b.angular_velocity.z += P*ib;
         }
     }
 }

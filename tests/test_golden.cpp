@@ -14,6 +14,7 @@
 #include <okn/physics/dynamics/body.hpp>
 #include <okn/physics/shapes/box.hpp>
 #include <okn/physics/shapes/sphere.hpp>
+#include <okn/physics/joints/joint.hpp>
 #include <cmath>
 
 using namespace okn::physics;
@@ -219,4 +220,58 @@ TEST_CASE("golden: free fall matches analytic") {
     // Semi-implicit Euler overshoots slightly; allow a small absolute margin.
     CHECK_MESSAGE(std::abs(b->position.y - expected_y) < 0.25f,
                   "free fall off analytic: y=", b->position.y, " expected~", expected_y);
+}
+
+// A distance joint must pull two separated bodies toward its rest length (and
+// not just resist compression). Guards the bilateral distance constraint.
+TEST_CASE("golden: distance joint converges to rest length") {
+    PhysicsWorld world;
+    world.set_gravity({0.0f, 0.0f, 0.0f});
+
+    Sphere shape{0.5f};
+    RigidBody a = dynamic_at({0.0f, 0.0f, 0.0f}); a.set_shape(&shape);
+    RigidBody b = dynamic_at({5.0f, 0.0f, 0.0f}); b.set_shape(&shape);
+    u32 ia = world.create_body(a);
+    u32 ib = world.create_body(b);
+
+    JointDesc jd; jd.body_a = ia; jd.body_b = ib;
+    jd.type = JointType::kDistance; jd.min_limit = 3.0f;  // rest length 3
+    world.create_joint(jd);
+
+    run(world, 200);
+
+    auto* pa = world.get_body(ia);
+    auto* pb = world.get_body(ib);
+    REQUIRE(pa != nullptr); REQUIRE(pb != nullptr);
+    f32 dist = Vec3::distance(pa->position, pb->position);
+    CHECK_MESSAGE(std::abs(dist - 3.0f) < 0.2f,
+                  "distance joint did not reach rest length: dist=", dist);
+}
+
+// A fixed joint must move both bodies as one rigid unit: maintain the initial
+// offset and share velocity, never amplify it. Guards the fixed constraint.
+TEST_CASE("golden: fixed joint holds bodies rigid") {
+    PhysicsWorld world;
+    world.set_gravity({0.0f, 0.0f, 0.0f});
+
+    Sphere shape{0.5f};
+    RigidBody a = dynamic_at({0.0f, 0.0f, 0.0f}); a.set_shape(&shape);
+    RigidBody b = dynamic_at({2.0f, 0.0f, 0.0f}); b.set_shape(&shape);
+    b.linear_velocity = {1.0f, 2.0f, 0.0f};  // only B is kicked
+    u32 ia = world.create_body(a);
+    u32 ib = world.create_body(b);
+
+    JointDesc jd; jd.body_a = ia; jd.body_b = ib; jd.type = JointType::kFixed;
+    world.create_joint(jd);
+
+    run(world, 120);
+
+    auto* pa = world.get_body(ia);
+    auto* pb = world.get_body(ib);
+    REQUIRE(pa != nullptr); REQUIRE(pb != nullptr);
+    f32 dist = Vec3::distance(pa->position, pb->position);
+    CHECK_MESSAGE(std::abs(dist - 2.0f) < 0.30f, "fixed joint offset drifted: dist=", dist);
+    f32 rel = Vec3::distance(pa->linear_velocity, pb->linear_velocity);
+    CHECK_MESSAGE(rel < 0.30f, "fixed joint bodies not rigid: relvel=", rel);
+    CHECK_MESSAGE(speed(pb) < 3.0f, "fixed joint velocity exploded: |v|=", speed(pb));
 }
