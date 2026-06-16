@@ -33,6 +33,12 @@ target_link_libraries(${PROJECT_NAME} PUBLIC okn-math okn-core)
 target_link_libraries(${PROJECT_NAME} PUBLIC okn-math)
 target_link_libraries(${PROJECT_NAME} PUBLIC okn-core okn-math)
 
+# Jolt Physics backend (IPhysicsWorld implementation). PRIVATE: Jolt's headers and
+# its propagated compile definitions stay inside okn-physics' own TUs and never leak
+# to consumers (honors the no-third-party-in-public-headers rule).
+find_package(Jolt CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE Jolt::Jolt)
+
 # Compile definitions based on options
 if(OKN_PHYSICS_ENABLE_CCD)
     target_compile_definitions(${PROJECT_NAME} PUBLIC OKN_PHYSICS_ENABLE_CCD=1)
