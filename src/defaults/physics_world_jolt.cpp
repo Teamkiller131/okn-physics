@@ -8,7 +8,9 @@
 #include <okn/physics/shapes/box.hpp>
 #include <okn/physics/shapes/sphere.hpp>
 #include <okn/physics/shapes/capsule.hpp>
+#include <okn/physics/shapes/hull.hpp>
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +30,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #if defined(_MSC_VER)
@@ -128,6 +131,16 @@ JPH::Ref<JPH::Shape> make_shape(const RigidBody& desc) {
         const auto* c = static_cast<const Capsule*>(s);
         return JPH::Ref<JPH::Shape>(new JPH::CapsuleShape(c->half_height(), c->radius()));
     }
+    case ShapeType::kHull: {
+        const auto* h = static_cast<const Hull*>(s);
+        JPH::Array<JPH::Vec3> pts;
+        pts.reserve(h->points().size());
+        for (const auto& p : h->points()) pts.push_back(JPH::Vec3(p.x, p.y, p.z));
+        JPH::ConvexHullShapeSettings settings(pts);
+        JPH::Shape::ShapeResult result = settings.Create();
+        if (result.IsValid()) return result.Get();
+        return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
+    }
     default:
         return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
     }
@@ -216,6 +229,22 @@ public:
     }
 
     auto body_count() const -> usize override { return mirrors_.size(); }
+
+    auto compute_energy() const -> f32 override {
+        const Vec3 g = from_jph(physics_system_.GetGravity());
+        const f32 g_mag = std::sqrt(g.x * g.x + g.y * g.y + g.z * g.z);
+        f32 total = 0.0f;
+        for (const auto& [id, m] : mirrors_) {
+            if (m.type != BodyType::kDynamic) continue;
+            const Vec3& v = m.linear_velocity;
+            total += 0.5f * m.mass * (v.x * v.x + v.y * v.y + v.z * v.z);
+            const Vec3& w = m.angular_velocity;
+            total += 0.5f * (m.inertia_tensor.x * w.x * w.x + m.inertia_tensor.y * w.y * w.y +
+                             m.inertia_tensor.z * w.z * w.z);
+            total += m.mass * g_mag * m.position.y;
+        }
+        return total;
+    }
 
     auto raycast(const Vec3& origin, const Vec3& dir, f32 max_dist) const -> RaycastHit override {
         RaycastHit out{};

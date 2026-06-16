@@ -7,6 +7,7 @@
 #include <okn/physics/dynamics/body.hpp>
 #include <okn/physics/shapes/box.hpp>
 #include <okn/physics/shapes/sphere.hpp>
+#include <okn/physics/shapes/capsule.hpp>
 #include <cmath>
 
 using namespace okn::physics;
@@ -140,4 +141,48 @@ TEST_CASE("jolt: fast sphere does not tunnel through wall") {
     auto* s = world->get_body(id);
     REQUIRE(s != nullptr);
     CHECK_MESSAGE(s->position.x < 0.8f, "sphere tunneled: x=", s->position.x);
+}
+
+TEST_CASE("jolt: raycast hits a body") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, 0.0f, 0.0f});
+    Box box_shape{Vec3{0.5f, 0.5f, 0.5f}};
+    RigidBody b = dyn_at({0.0f, 0.0f, 0.0f}); b.set_shape(&box_shape);
+    u32 id = world->create_body(b);
+    world->step(kDt);  // build broadphase
+
+    RaycastHit hit = world->raycast({0.0f, 5.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f);
+    CHECK_MESSAGE(hit.hit, "ray missed the box");
+    CHECK_MESSAGE(hit.distance == doctest::Approx(4.5f).epsilon(0.05f), "wrong hit distance: ", hit.distance);
+    CHECK(hit.body_id == id);
+}
+
+TEST_CASE("jolt: compute_energy is finite and positive") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -9.81f, 0.0f});
+    Box box_shape{Vec3{0.5f, 0.5f, 0.5f}};
+    RigidBody b = dyn_at({0.0f, 5.0f, 0.0f}); b.set_shape(&box_shape);
+    world->create_body(b);
+    f32 e = world->compute_energy();
+    CHECK(std::isfinite(e));
+    CHECK(e > 0.0f);
+}
+
+TEST_CASE("jolt: capsule settles on ground") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -9.81f, 0.0f});
+    Box ground_shape{Vec3{50.0f, 0.5f, 50.0f}};
+    RigidBody ground; ground.type = BodyType::kStatic; ground.position = {0, -0.5f, 0};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    world->create_body(ground);
+
+    Capsule cap_shape{0.3f, 0.5f};  // radius, half-height
+    RigidBody b = dyn_at({0.0f, 3.0f, 0.0f}); b.set_shape(&cap_shape);
+    u32 id = world->create_body(b);
+    for (int i = 0; i < 400; ++i) world->step(kDt);
+
+    auto* p = world->get_body(id);
+    REQUIRE(p != nullptr);
+    CHECK_MESSAGE(p->position.y > 0.2f, "capsule sank/tunneled: y=", p->position.y);
+    CHECK_MESSAGE(speed(p) < 0.15f, "capsule not settled: |v|=", speed(p));
 }

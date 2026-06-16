@@ -29,6 +29,10 @@ public:
     virtual void set_gravity(const Vec3& gravity) = 0;
     [[nodiscard]] virtual auto body_count() const -> usize = 0;
 
+    // Total mechanical energy of the dynamic bodies (translational + rotational KE +
+    // gravitational PE), a convenience diagnostic.
+    [[nodiscard]] virtual auto compute_energy() const -> f32 = 0;
+
     // Closest hit against all bodies along the ray.
     [[nodiscard]] virtual auto raycast(const Vec3& origin, const Vec3& dir,
                                        f32 max_dist = 1e30f) const -> RaycastHit = 0;
