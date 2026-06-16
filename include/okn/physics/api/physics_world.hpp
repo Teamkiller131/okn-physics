@@ -20,6 +20,7 @@ struct JointDesc {
     Vec3 axis{1.0f, 0.0f, 0.0f};         // world-space axis (hinge rotation / slider translation)
     f32 min_limit = 0.0f;                // hinge: min angle (rad); slider/distance: min length
     f32 max_limit = 0.0f;                // hinge: max angle (rad); slider/distance: max length
+    bool disable_collision = false;      // skip collision between the two jointed bodies
 };
 
 class IPhysicsWorld {

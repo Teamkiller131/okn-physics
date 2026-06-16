@@ -8,7 +8,9 @@
 #include <okn/physics/shapes/box.hpp>
 #include <okn/physics/shapes/sphere.hpp>
 #include <okn/physics/shapes/capsule.hpp>
+#include <okn/physics/shapes/mesh.hpp>
 #include <cmath>
+#include <vector>
 
 using namespace okn::physics;
 
@@ -284,4 +286,51 @@ TEST_CASE("jolt: hinge joint swings about its axis and stays attached") {
     CHECK_MESSAGE(std::abs(dist - 1.0f) < 0.2f, "hinge detached: dist from pivot=", dist);
     CHECK_MESSAGE(d->position.y < 4.9f, "hinge door did not swing down: y=", d->position.y);
     CHECK_MESSAGE(std::abs(d->position.z) < 0.1f, "hinge drifted off its plane: z=", d->position.z);
+}
+
+// ── Mesh shape ────────────────────────────────────────────────────────────────
+
+TEST_CASE("jolt: sphere rests on a static triangle-mesh ground") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -9.81f, 0.0f});
+
+    // Flat quad in the y=0 plane, two triangles wound CCW for +Y face normals.
+    std::vector<Vec3> verts = {
+        {-5.0f, 0.0f, -5.0f}, {5.0f, 0.0f, -5.0f}, {5.0f, 0.0f, 5.0f}, {-5.0f, 0.0f, 5.0f}};
+    std::vector<u32> tris = {0, 2, 1, 0, 3, 2};
+    Mesh ground_mesh{verts, tris};
+    RigidBody ground; ground.type = BodyType::kStatic; ground.position = {0, 0, 0};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_mesh);
+    world->create_body(ground);
+
+    Sphere s{0.5f};
+    RigidBody b = dyn_at({0.0f, 3.0f, 0.0f}); b.set_shape(&s);
+    u32 id = world->create_body(b);
+    for (int i = 0; i < 300; ++i) world->step(kDt);
+
+    auto* p = world->get_body(id);
+    REQUIRE(p != nullptr);
+    CHECK_MESSAGE(p->position.y > 0.40f, "sphere fell through mesh: y=", p->position.y);
+    CHECK_MESSAGE(p->position.y < 0.70f, "sphere floating above mesh: y=", p->position.y);
+    CHECK_MESSAGE(speed(p) < 0.15f, "sphere not settled on mesh: |v|=", speed(p));
+}
+
+TEST_CASE("jolt: joint disable_collision lets overlapping bodies swing") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -9.81f, 0.0f});
+    Box arm{Vec3{0.5f, 0.1f, 0.1f}};
+    RigidBody anchor; anchor.type = BodyType::kStatic; anchor.position = {0, 5, 0};
+    anchor.inv_mass = 0.0f; anchor.set_shape(&arm);
+    RigidBody door = dyn_at({1.0f, 5.0f, 0.0f}); door.set_shape(&arm);  // boxes touch at x=0.5
+    u32 ia = world->create_body(anchor);
+    u32 ib = world->create_body(door);
+    JointDesc jd; jd.body_a = ia; jd.body_b = ib; jd.type = JointType::kHinge;
+    jd.anchor = {0, 5, 0}; jd.axis = {0, 0, 1};
+    jd.disable_collision = true;  // without this the boxes collide and the door cannot swing
+    world->create_joint(jd);
+
+    for (int i = 0; i < 300; ++i) world->step(kDt);
+    auto* d = world->get_body(ib);
+    REQUIRE(d != nullptr);
+    CHECK_MESSAGE(d->position.y < 4.7f, "door did not swing (collision not disabled): y=", d->position.y);
 }

@@ -9,12 +9,14 @@
 #include <okn/physics/shapes/sphere.hpp>
 #include <okn/physics/shapes/capsule.hpp>
 #include <okn/physics/shapes/hull.hpp>
+#include <okn/physics/shapes/mesh.hpp>
 
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <unordered_map>
+#include <unordered_set>
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -31,6 +33,7 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Body/BodyLockMulti.h>
@@ -39,6 +42,8 @@
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/Collision/GroupFilter.h>
+#include <Jolt/Physics/Collision/CollisionGroup.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -89,6 +94,23 @@ public:
         if (a == Layers::kNonMoving) return b == Layers::kMoving;
         return true;
     }
+};
+
+// Disables collision between specific body pairs (used for jointed bodies that
+// would otherwise interpenetrate). Every body is given this filter and a sub-group
+// id equal to its okn body id, so a registered (id_a, id_b) pair never collides.
+class PairCollisionFilter final : public JPH::GroupFilter {
+public:
+    void disable_pair(u32 a, u32 b) { disabled_.insert(key(a, b)); }
+    bool CanCollide(const JPH::CollisionGroup& g1, const JPH::CollisionGroup& g2) const override {
+        if (disabled_.empty()) return true;
+        return disabled_.find(key(g1.GetSubGroupID(), g2.GetSubGroupID())) == disabled_.end();
+    }
+private:
+    static u64 key(u32 a, u32 b) {
+        return (a < b) ? ((static_cast<u64>(a) << 32) | b) : ((static_cast<u64>(b) << 32) | a);
+    }
+    std::unordered_set<u64> disabled_;
 };
 
 static void jolt_trace(const char* fmt, ...) {
@@ -147,7 +169,25 @@ JPH::Ref<JPH::Shape> make_shape(const RigidBody& desc) {
         if (result.IsValid()) return result.Get();
         return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
     }
+    case ShapeType::kMesh: {
+        // Triangle mesh — for STATIC geometry (Jolt mesh shapes are non-convex).
+        const auto* m = static_cast<const Mesh*>(s);
+        JPH::VertexList verts;
+        verts.reserve(m->vertices().size());
+        for (const auto& v : m->vertices()) verts.push_back(JPH::Float3(v.x, v.y, v.z));
+        JPH::IndexedTriangleList tris;
+        const auto& idx = m->triangle_indices();
+        for (std::size_t i = 0; i + 3 <= idx.size(); i += 3) {
+            tris.push_back(JPH::IndexedTriangle(idx[i], idx[i + 1], idx[i + 2], 0));
+        }
+        if (verts.empty() || tris.empty()) return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
+        JPH::MeshShapeSettings settings(verts, tris);
+        JPH::Shape::ShapeResult result = settings.Create();
+        if (result.IsValid()) return result.Get();
+        return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
+    }
     default:
+        // Heightfield and other shapes fall back to a sphere for now.
         return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
     }
 }
@@ -162,6 +202,7 @@ struct JoltInitGuard {
 class JoltPhysicsWorld final : public IPhysicsWorld {
 public:
     JoltPhysicsWorld() {
+        group_filter_ = new PairCollisionFilter();  // after init_guard_ registered the allocator
         physics_system_.Init(kMaxBodies, 0, kMaxBodyPairs, kMaxContacts,
                              bp_layer_interface_, object_vs_bp_filter_, object_pair_filter_);
         physics_system_.SetGravity(JPH::Vec3(0.0f, -9.81f, 0.0f));
@@ -190,9 +231,13 @@ public:
         }
         if (desc.ccd_enabled) settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
 
+        const u32 id = next_id_++;
+        // Sub-group id = okn body id, so joints can disable collision for a pair.
+        settings.mCollisionGroup = JPH::CollisionGroup(group_filter_.GetPtr(), 0,
+                                                       static_cast<JPH::CollisionGroup::SubGroupID>(id));
+
         JPH::BodyID bid = bi.CreateAndAddBody(settings, is_static ? JPH::EActivation::DontActivate
                                                                   : JPH::EActivation::Activate);
-        const u32 id = next_id_++;
         jolt_ids_[id] = bid;
         RigidBody mirror = desc;
         mirror.body_id = id;
@@ -314,6 +359,7 @@ public:
     auto create_joint(const JointDesc& desc) -> u32 override {
         JPH::BodyID ba = bid_of(desc.body_a), bb = bid_of(desc.body_b);
         if (ba.IsInvalid() || bb.IsInvalid()) return 0;
+        if (desc.disable_collision) group_filter_->disable_pair(desc.body_a, desc.body_b);
 
         const JPH::Vec3 anchor = to_jph(desc.anchor);
         const JPH::Vec3 axis = to_jph(desc.axis).NormalizedOr(JPH::Vec3::sAxisY());
@@ -406,6 +452,7 @@ private:
     ObjectPairFilter object_pair_filter_;
     JPH::PhysicsSystem physics_system_;
 
+    JPH::Ref<PairCollisionFilter> group_filter_;
     std::unordered_map<u32, JPH::BodyID> jolt_ids_;
     std::unordered_map<u32, RigidBody> mirrors_;
     std::unordered_map<u32, JPH::Ref<JPH::Constraint>> joints_;
