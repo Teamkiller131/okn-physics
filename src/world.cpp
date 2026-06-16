@@ -254,9 +254,10 @@ auto PhysicsWorld::compute_energy() const -> f32 {
 void PhysicsWorld::broadphase_step(std::vector<std::pair<u32, u32>>& pairs) {
     broadphase_.clear();
     for (auto& body : bodies_) {
-        if (!body.asleep) {
-            broadphase_.add_body(body.body_id, body.world_aabb());
-        }
+        // Include asleep bodies too — they remain collidable. An awake body must be
+        // able to rest on a sleeping one; otherwise it falls through. Waking of a
+        // sleeping body that gets loaded is handled in narrowphase_step.
+        broadphase_.add_body(body.body_id, body.world_aabb());
     }
     pairs = broadphase_.find_pairs();
 }
@@ -287,6 +288,17 @@ void PhysicsWorld::narrowphase_step(const std::vector<std::pair<u32, u32>>& pair
         manifold.body_a = body_a->body_id;
         manifold.body_b = body_b->body_id;
         if (!manifold.points.empty()) {
+            // Wake a sleeping dynamic body when a non-static, awake body rests on it,
+            // so a stack does not fall through a box that fell asleep first. Bodies
+            // resting on static geometry are left asleep (the common, desirable case).
+            if (body_a->asleep && body_a->type == BodyType::kDynamic &&
+                body_b->type != BodyType::kStatic && !body_b->asleep) {
+                sleep_mgr_.wake(*body_a);
+            }
+            if (body_b->asleep && body_b->type == BodyType::kDynamic &&
+                body_a->type != BodyType::kStatic && !body_a->asleep) {
+                sleep_mgr_.wake(*body_b);
+            }
             contacts.push_back(std::move(manifold));
         }
     }
@@ -302,6 +314,22 @@ void PhysicsWorld::integrate_step(f32 dt, std::vector<ContactManifold>& contacts
     }
 
     auto islands = island_builder_.build_islands(body_ptrs, contacts);
+
+    // Integrate external forces (gravity) into velocity BEFORE the solver so the
+    // contact solver can cancel the gravity-induced approach velocity. Otherwise a
+    // resting body carries a permanent ~g*dt residual (the solver runs before gravity
+    // is applied, then integrate() re-adds it uncancelled). Forces are zeroed here so
+    // integrate_bodies() only advances positions — free-fall arithmetic is unchanged
+    // (still v += g*dt then x += v*dt).
+    for (auto* b : body_ptrs) {
+        if (b->type != BodyType::kDynamic) continue;
+        b->linear_velocity += b->force_accumulator * (b->inv_mass * dt);
+        b->angular_velocity.x += b->inv_inertia_tensor.x * b->torque_accumulator.x * dt;
+        b->angular_velocity.y += b->inv_inertia_tensor.y * b->torque_accumulator.y * dt;
+        b->angular_velocity.z += b->inv_inertia_tensor.z * b->torque_accumulator.z * dt;
+        b->force_accumulator = Vec3::zero();
+        b->torque_accumulator = Vec3::zero();
+    }
 
     for (auto& island : islands) {
         solver_.solve(island, contacts, dt);

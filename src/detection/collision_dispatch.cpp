@@ -75,6 +75,181 @@ struct RotMat {
     );
 }
 
+// ── OBB vs OBB clip-based contact generation (Erin Catto / Box2D style) ──
+// Replaces the old AABB-only box_vs_box that ignored rotation and emitted a
+// single contact at body A's center of mass (zero torque arm → boxes could
+// never rest or stack). This produces a real multi-point manifold.
+
+// Column i of a rotation matrix = the box's local axis i expressed in world.
+[[nodiscard]] auto obb_axis(const RotMat& r, int i) -> Vec3 {
+    if (i == 0) return Vec3(r.m00, r.m10, r.m20);
+    if (i == 1) return Vec3(r.m01, r.m11, r.m21);
+    return Vec3(r.m02, r.m12, r.m22);
+}
+
+[[nodiscard]] auto he_at(const Vec3& he, int i) -> f32 {
+    return (i == 0) ? he.x : ((i == 1) ? he.y : he.z);
+}
+
+// Penetration of two OBBs along unit world axis L. Negative => separated.
+[[nodiscard]] auto obb_axis_penetration(const Vec3& L, const Vec3& t,
+                                        const Vec3& ha, const RotMat& ra,
+                                        const Vec3& hb, const RotMat& rb) -> f32 {
+    f32 r_a = std::abs(Vec3::dot(obb_axis(ra, 0), L)) * ha.x
+            + std::abs(Vec3::dot(obb_axis(ra, 1), L)) * ha.y
+            + std::abs(Vec3::dot(obb_axis(ra, 2), L)) * ha.z;
+    f32 r_b = std::abs(Vec3::dot(obb_axis(rb, 0), L)) * hb.x
+            + std::abs(Vec3::dot(obb_axis(rb, 1), L)) * hb.y
+            + std::abs(Vec3::dot(obb_axis(rb, 2), L)) * hb.z;
+    f32 dist = std::abs(Vec3::dot(t, L));
+    return (r_a + r_b) - dist;
+}
+
+// Emits up to 4 contacts with normal pointing from A toward B. Returns overlap.
+auto obb_obb_contacts(const Vec3& pa, const RotMat& ra, const Vec3& ha,
+                      const Vec3& pb, const RotMat& rb, const Vec3& hb,
+                      ContactManifold& m) -> bool {
+    const Vec3 t = pb - pa;  // A -> B
+
+    // SAT: 6 face axes (track minimum-penetration face).
+    f32 face_pen = 1e30f; Vec3 face_axis{}; int face_ref = 0;  // 0 = A, 1 = B
+    for (int i = 0; i < 3; ++i) {
+        Vec3 L = obb_axis(ra, i);
+        f32 p = obb_axis_penetration(L, t, ha, ra, hb, rb);
+        if (p < 0.0f) return false;
+        if (p < face_pen) { face_pen = p; face_axis = L; face_ref = 0; }
+    }
+    for (int i = 0; i < 3; ++i) {
+        Vec3 L = obb_axis(rb, i);
+        f32 p = obb_axis_penetration(L, t, ha, ra, hb, rb);
+        if (p < 0.0f) return false;
+        if (p < face_pen) { face_pen = p; face_axis = L; face_ref = 1; }
+    }
+
+    // SAT: 9 edge-cross axes (track minimum-penetration edge).
+    f32 edge_pen = 1e30f; Vec3 edge_axis{}; bool have_edge = false;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            Vec3 L = Vec3::cross(obb_axis(ra, i), obb_axis(rb, j));
+            f32 ls = L.length_sq();
+            if (ls < 1e-6f) continue;  // parallel edges → degenerate axis
+            L = L / std::sqrt(ls);
+            f32 p = obb_axis_penetration(L, t, ha, ra, hb, rb);
+            if (p < 0.0f) return false;
+            if (p < edge_pen) { edge_pen = p; edge_axis = L; have_edge = true; }
+        }
+    }
+
+    // Prefer a face axis unless an edge axis is clearly the smaller overlap.
+    const bool use_edge = have_edge && (edge_pen < face_pen * 0.98f - 0.001f);
+
+    if (use_edge) {
+        Vec3 n = edge_axis;
+        if (Vec3::dot(n, t) < 0.0f) n = -n;  // orient A -> B
+        Vec3 sup_a = pa;
+        Vec3 sup_b = pb;
+        for (int i = 0; i < 3; ++i) {
+            Vec3 ax = obb_axis(ra, i);
+            sup_a += ax * ((Vec3::dot(ax, n) >= 0.0f ? 1.0f : -1.0f) * he_at(ha, i));
+            Vec3 bx = obb_axis(rb, i);
+            sup_b += bx * ((Vec3::dot(bx, n) >= 0.0f ? -1.0f : 1.0f) * he_at(hb, i));
+        }
+        ContactPoint cp;
+        cp.normal = n;
+        cp.penetration = edge_pen;
+        cp.position = (sup_a + sup_b) * 0.5f;
+        m.add_contact(cp);
+        return true;
+    }
+
+    // === Face contact: reference / incident face clipping ===
+    Vec3 n = face_axis;
+    if (Vec3::dot(n, t) < 0.0f) n = -n;  // orient A -> B
+
+    const bool ref_is_a = (face_ref == 0);
+    const Vec3 c_ref = ref_is_a ? pa : pb;
+    const RotMat r_ref = ref_is_a ? ra : rb;
+    const Vec3 h_ref = ref_is_a ? ha : hb;
+    const Vec3 c_inc = ref_is_a ? pb : pa;
+    const RotMat r_inc = ref_is_a ? rb : ra;
+    const Vec3 h_inc = ref_is_a ? hb : ha;
+    const Vec3 ref_n = ref_is_a ? n : -n;  // outward from reference toward incident
+
+    // Reference face = reference box axis most aligned with ref_n.
+    int ref_axis = 0; f32 best = -1e30f;
+    for (int i = 0; i < 3; ++i) {
+        f32 d = Vec3::dot(obb_axis(r_ref, i), ref_n);
+        if (std::abs(d) > std::abs(best)) { best = d; ref_axis = i; }
+    }
+    const f32 ref_sign = (best >= 0.0f) ? 1.0f : -1.0f;
+    const int ru = (ref_axis + 1) % 3, rv = (ref_axis + 2) % 3;
+    const Vec3 ref_u = obb_axis(r_ref, ru); const f32 ref_e0 = he_at(h_ref, ru);
+    const Vec3 ref_v = obb_axis(r_ref, rv); const f32 ref_e1 = he_at(h_ref, rv);
+    const Vec3 ref_face_c = c_ref + obb_axis(r_ref, ref_axis) * (ref_sign * he_at(h_ref, ref_axis));
+
+    // Incident face = incident box face most anti-parallel to ref_n.
+    int inc_axis = 0; f32 best_abs = -1e30f; f32 inc_dot = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        f32 d = Vec3::dot(obb_axis(r_inc, i), ref_n);
+        if (std::abs(d) > best_abs) { best_abs = std::abs(d); inc_axis = i; inc_dot = d; }
+    }
+    const f32 inc_sign = (inc_dot > 0.0f) ? -1.0f : 1.0f;  // face normal opposes ref_n
+    const int iu = (inc_axis + 1) % 3, iv = (inc_axis + 2) % 3;
+    const Vec3 inc_u = obb_axis(r_inc, iu); const f32 inc_e0 = he_at(h_inc, iu);
+    const Vec3 inc_v = obb_axis(r_inc, iv); const f32 inc_e1 = he_at(h_inc, iv);
+    const Vec3 inc_face_c = c_inc + obb_axis(r_inc, inc_axis) * (inc_sign * he_at(h_inc, inc_axis));
+
+    // Incident face quad (4 world-space corners).
+    Vec3 poly[32];
+    int pn = 4;
+    poly[0] = inc_face_c + inc_u * inc_e0 + inc_v * inc_e1;
+    poly[1] = inc_face_c - inc_u * inc_e0 + inc_v * inc_e1;
+    poly[2] = inc_face_c - inc_u * inc_e0 - inc_v * inc_e1;
+    poly[3] = inc_face_c + inc_u * inc_e0 - inc_v * inc_e1;
+
+    // Sutherland-Hodgman clip against the 4 side planes of the reference face.
+    auto clip = [&](const Vec3& plane_pt, const Vec3& inward) {
+        Vec3 out[32]; int on = 0;
+        for (int i = 0; i < pn; ++i) {
+            const Vec3 cur = poly[i];
+            const Vec3 nxt = poly[(i + 1) % pn];
+            const f32 dc = Vec3::dot(inward, cur - plane_pt);
+            const f32 dn = Vec3::dot(inward, nxt - plane_pt);
+            const bool ci = dc >= 0.0f, ni = dn >= 0.0f;
+            if (ci) out[on++] = cur;
+            if (ci != ni) out[on++] = cur + (nxt - cur) * (dc / (dc - dn));
+        }
+        pn = on;
+        for (int i = 0; i < pn; ++i) poly[i] = out[i];
+    };
+    clip(ref_face_c + ref_u * ref_e0, -ref_u);
+    clip(ref_face_c - ref_u * ref_e0,  ref_u);
+    clip(ref_face_c + ref_v * ref_e1, -ref_v);
+    clip(ref_face_c - ref_v * ref_e1,  ref_v);
+
+    // Keep clipped points on or below the reference face → real contacts.
+    int added = 0;
+    for (int i = 0; i < pn; ++i) {
+        const f32 sd = Vec3::dot(ref_n, poly[i] - ref_face_c);  // outward signed dist
+        if (sd <= 1e-4f) {
+            ContactPoint cp;
+            cp.normal = n;                          // A -> B
+            cp.penetration = (sd < 0.0f) ? -sd : 0.0f;
+            cp.position = poly[i];                  // point on incident surface
+            m.add_contact(cp);
+            ++added;
+        }
+    }
+    if (added == 0) {  // defensive: overlap proven by SAT, emit one point
+        ContactPoint cp;
+        cp.normal = n;
+        cp.penetration = face_pen;
+        cp.position = inc_face_c;
+        m.add_contact(cp);
+    }
+    return true;
+}
+
 } // namespace
 
 CollisionDispatch::CollisionDispatch() {
@@ -261,28 +436,10 @@ auto CollisionDispatch::gjk_epa_dispatch(const CollisionShapeData& a, const Coll
     auto box_vs_box = [&](const CollisionShapeData& a, const CollisionShapeData& b) -> bool {
         Vec3 ha = static_cast<const Box*>(a.shape_specific_data)->half_extents();
         Vec3 hb = static_cast<const Box*>(b.shape_specific_data)->half_extents();
-        Vec3 d = {b.position.x-a.position.x, b.position.y-a.position.y, b.position.z-a.position.z};
-        float ox = ha.x+hb.x - std::abs(d.x);
-        float oy = ha.y+hb.y - std::abs(d.y);
-        float oz = ha.z+hb.z - std::abs(d.z);
-        if (ox <= 0.0f || oy <= 0.0f || oz <= 0.0f) return false;
-        // Single axis — but prefer Y (gravity-aligned) when ox ≈ oy
-        int axis = (oy >= ox*0.9f) ? 1 : ((ox <= oz) ? 0 : 2);
-        ContactPoint cp;
-        if (axis == 1) {
-            cp.penetration = oy;
-            // Use body positions for normal — avoids d≈0 sign instability
-            cp.normal = {0, a.position.y > b.position.y ? -1.0f : 1.0f, 0};
-        } else if (axis == 0) {
-            cp.penetration = ox;
-            cp.normal = {a.position.x > b.position.x ? -1.0f : 1.0f, 0, 0};
-        } else {
-            cp.penetration = oz;
-            cp.normal = {0, 0, a.position.z > b.position.z ? -1.0f : 1.0f};
-        }
-        cp.position = {a.position.x, a.position.y, a.position.z};
-        m.add_contact(cp);
-        return true;
+        RotMat ra = quat_to_rot_mat(a.rotation.x, a.rotation.y, a.rotation.z, a.rotation.w);
+        RotMat rb = quat_to_rot_mat(b.rotation.x, b.rotation.y, b.rotation.z, b.rotation.w);
+        // Rotation-aware OBB SAT + face clipping → multi-point manifold, normal A->B.
+        return obb_obb_contacts(a.position, ra, ha, b.position, rb, hb, m);
     };
 
     auto capsule_vs_sphere = [&](const CollisionShapeData& cap, const CollisionShapeData& sph) -> bool {
