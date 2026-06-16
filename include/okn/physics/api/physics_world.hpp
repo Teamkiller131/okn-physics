@@ -7,8 +7,20 @@
 #include <okn/physics/physics_types.hpp>
 #include <okn/physics/dynamics/body.hpp>
 #include <okn/physics/detection/raycast.hpp>
+#include <okn/math/algebra/quat.hpp>
 
 namespace okn::physics {
+
+// Constraint between two bodies. Anchors/axes are in WORLD space at creation time.
+struct JointDesc {
+    u32 body_a = 0;
+    u32 body_b = 0;
+    JointType type = JointType::kFixed;
+    Vec3 anchor{};                       // shared world-space pivot (ball/hinge/slider/distance)
+    Vec3 axis{1.0f, 0.0f, 0.0f};         // world-space axis (hinge rotation / slider translation)
+    f32 min_limit = 0.0f;                // hinge: min angle (rad); slider/distance: min length
+    f32 max_limit = 0.0f;                // hinge: max angle (rad); slider/distance: max length
+};
 
 class IPhysicsWorld {
 public:
@@ -36,6 +48,21 @@ public:
     // Closest hit against all bodies along the ray.
     [[nodiscard]] virtual auto raycast(const Vec3& origin, const Vec3& dir,
                                        f32 max_dist = 1e30f) const -> RaycastHit = 0;
+
+    // ── Body control (forces/impulses act on the next step; the rest are immediate) ──
+    virtual void apply_force(u32 body_id, const Vec3& force) = 0;
+    virtual void apply_force_at(u32 body_id, const Vec3& force, const Vec3& world_point) = 0;
+    virtual void apply_torque(u32 body_id, const Vec3& torque) = 0;
+    virtual void apply_impulse(u32 body_id, const Vec3& impulse) = 0;
+    virtual void apply_impulse_at(u32 body_id, const Vec3& impulse, const Vec3& world_point) = 0;
+    virtual void set_linear_velocity(u32 body_id, const Vec3& velocity) = 0;
+    virtual void set_angular_velocity(u32 body_id, const Vec3& velocity) = 0;
+    virtual void set_transform(u32 body_id, const Vec3& position, const okn::math::Quat& rotation) = 0;
+
+    // ── Joints / constraints ──
+    // Connect two bodies. Returns an opaque joint id (0 on failure).
+    virtual auto create_joint(const JointDesc& desc) -> u32 = 0;
+    virtual void destroy_joint(u32 joint_id) = 0;
 };
 
 } // namespace okn::physics

@@ -186,3 +186,102 @@ TEST_CASE("jolt: capsule settles on ground") {
     CHECK_MESSAGE(p->position.y > 0.2f, "capsule sank/tunneled: y=", p->position.y);
     CHECK_MESSAGE(speed(p) < 0.15f, "capsule not settled: |v|=", speed(p));
 }
+
+// ── Body control ────────────────────────────────────────────────────────────
+
+TEST_CASE("jolt: apply_impulse changes velocity") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, 0.0f, 0.0f});
+    Sphere s{0.5f};
+    RigidBody b = dyn_at({0.0f, 0.0f, 0.0f}); b.set_shape(&s);
+    u32 id = world->create_body(b);
+    world->apply_impulse(id, {5.0f, 0.0f, 0.0f});  // mass 1 -> dv = 5
+    world->step(kDt);
+    auto* p = world->get_body(id);
+    REQUIRE(p != nullptr);
+    CHECK(p->linear_velocity.x == doctest::Approx(5.0f).epsilon(0.05f));
+    CHECK(p->position.x > 0.0f);
+}
+
+TEST_CASE("jolt: set_linear_velocity and set_transform") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, 0.0f, 0.0f});
+    Sphere s{0.5f};
+    RigidBody b = dyn_at({0.0f, 0.0f, 0.0f}); b.set_shape(&s);
+    u32 id = world->create_body(b);
+
+    world->set_transform(id, {10.0f, 2.0f, 0.0f}, okn::math::Quat{0, 0, 0, 1});
+    auto* p = world->get_body(id);
+    REQUIRE(p != nullptr);
+    CHECK(p->position.x == doctest::Approx(10.0f));  // immediate (mirror updated)
+
+    world->set_linear_velocity(id, {0.0f, 0.0f, 4.0f});
+    world->step(kDt);
+    p = world->get_body(id);
+    CHECK(p->linear_velocity.z == doctest::Approx(4.0f).epsilon(0.05f));
+    CHECK(p->position.z > 0.0f);
+}
+
+// ── Joints ──────────────────────────────────────────────────────────────────
+
+TEST_CASE("jolt: distance joint holds a pendulum at fixed radius") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -9.81f, 0.0f});
+    Sphere s{0.3f};
+    RigidBody anchor; anchor.type = BodyType::kStatic; anchor.position = {0, 5, 0};
+    anchor.inv_mass = 0.0f; anchor.set_shape(&s);
+    RigidBody ball = dyn_at({2.0f, 5.0f, 0.0f}); ball.set_shape(&s);
+    u32 ia = world->create_body(anchor);
+    u32 ib = world->create_body(ball);
+    JointDesc jd; jd.body_a = ia; jd.body_b = ib; jd.type = JointType::kDistance;
+    world->create_joint(jd);
+
+    for (int i = 0; i < 300; ++i) world->step(kDt);
+    auto* a = world->get_body(ia); auto* b = world->get_body(ib);
+    REQUIRE(a != nullptr); REQUIRE(b != nullptr);
+    f32 dist = Vec3::distance(a->position, b->position);
+    CHECK_MESSAGE(std::abs(dist - 2.0f) < 0.15f, "distance joint stretched: dist=", dist);
+    CHECK_MESSAGE(b->position.y < a->position.y, "pendulum did not swing down");
+}
+
+TEST_CASE("jolt: fixed joint moves bodies as one rigid unit") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, 0.0f, 0.0f});
+    Sphere s{0.3f};
+    RigidBody a = dyn_at({0.0f, 0.0f, 0.0f}); a.set_shape(&s);
+    RigidBody b = dyn_at({1.0f, 0.0f, 0.0f}); b.set_shape(&s);
+    u32 ia = world->create_body(a);
+    u32 ib = world->create_body(b);
+    JointDesc jd; jd.body_a = ia; jd.body_b = ib; jd.type = JointType::kFixed;
+    world->create_joint(jd);
+
+    world->apply_impulse(ib, {0.0f, 5.0f, 0.0f});  // kick only B
+    for (int i = 0; i < 120; ++i) world->step(kDt);
+    auto* pa = world->get_body(ia); auto* pb = world->get_body(ib);
+    REQUIRE(pa != nullptr); REQUIRE(pb != nullptr);
+    f32 dist = Vec3::distance(pa->position, pb->position);
+    CHECK_MESSAGE(std::abs(dist - 1.0f) < 0.15f, "fixed joint offset drifted: dist=", dist);
+    CHECK_MESSAGE(pa->position.y > 0.5f, "body A not dragged along by B: y=", pa->position.y);
+}
+
+TEST_CASE("jolt: hinge joint swings about its axis and stays attached") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -9.81f, 0.0f});
+    Sphere arm{0.1f};  // small + spaced so anchor and door don't collide
+    RigidBody anchor; anchor.type = BodyType::kStatic; anchor.position = {0, 5, 0};
+    anchor.inv_mass = 0.0f; anchor.set_shape(&arm);
+    RigidBody door = dyn_at({1.0f, 5.0f, 0.0f}); door.set_shape(&arm);
+    u32 ia = world->create_body(anchor);
+    u32 ib = world->create_body(door);
+    JointDesc jd; jd.body_a = ia; jd.body_b = ib; jd.type = JointType::kHinge;
+    jd.anchor = {0, 5, 0}; jd.axis = {0, 0, 1};  // hinge about Z at the anchor
+    world->create_joint(jd);
+
+    for (int i = 0; i < 300; ++i) world->step(kDt);
+    auto* d = world->get_body(ib);
+    REQUIRE(d != nullptr);
+    f32 dist = Vec3::distance(d->position, {0, 5, 0});
+    CHECK_MESSAGE(std::abs(dist - 1.0f) < 0.2f, "hinge detached: dist from pivot=", dist);
+    CHECK_MESSAGE(d->position.y < 4.9f, "hinge door did not swing down: y=", d->position.y);
+    CHECK_MESSAGE(std::abs(d->position.z) < 0.1f, "hinge drifted off its plane: z=", d->position.z);
+}

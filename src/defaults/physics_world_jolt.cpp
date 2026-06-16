@@ -33,6 +33,12 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Body/BodyLockMulti.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/SliderConstraint.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -265,7 +271,129 @@ public:
         return out;
     }
 
+    // ── Body control ──────────────────────────────────────────────────────────
+    void apply_force(u32 body_id, const Vec3& force) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().AddForce(b, to_jph(force));
+    }
+    void apply_force_at(u32 body_id, const Vec3& force, const Vec3& world_point) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().AddForce(b, to_jph(force), to_jph_r(world_point));
+    }
+    void apply_torque(u32 body_id, const Vec3& torque) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().AddTorque(b, to_jph(torque));
+    }
+    void apply_impulse(u32 body_id, const Vec3& impulse) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().AddImpulse(b, to_jph(impulse));
+    }
+    void apply_impulse_at(u32 body_id, const Vec3& impulse, const Vec3& world_point) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().AddImpulse(b, to_jph(impulse), to_jph_r(world_point));
+    }
+    void set_linear_velocity(u32 body_id, const Vec3& v) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().SetLinearVelocity(b, to_jph(v));
+        if (auto* m = get_body(body_id)) m->linear_velocity = v;
+    }
+    void set_angular_velocity(u32 body_id, const Vec3& w) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().SetAngularVelocity(b, to_jph(w));
+        if (auto* m = get_body(body_id)) m->angular_velocity = w;
+    }
+    void set_transform(u32 body_id, const Vec3& position, const okn::math::Quat& rotation) override {
+        JPH::BodyID b = bid_of(body_id); if (b.IsInvalid()) return;
+        physics_system_.GetBodyInterface().SetPositionAndRotation(
+            b, to_jph_r(position), JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w),
+            JPH::EActivation::Activate);
+        if (auto* m = get_body(body_id)) { m->position = position; m->rotation = rotation; }
+    }
+
+    // ── Joints / constraints ──────────────────────────────────────────────────
+    auto create_joint(const JointDesc& desc) -> u32 override {
+        JPH::BodyID ba = bid_of(desc.body_a), bb = bid_of(desc.body_b);
+        if (ba.IsInvalid() || bb.IsInvalid()) return 0;
+
+        const JPH::Vec3 anchor = to_jph(desc.anchor);
+        const JPH::Vec3 axis = to_jph(desc.axis).NormalizedOr(JPH::Vec3::sAxisY());
+        const JPH::Vec3 normal = axis.GetNormalizedPerpendicular();
+
+        JPH::Ref<JPH::Constraint> constraint;
+        {
+            JPH::BodyID ids[2] = {ba, bb};
+            JPH::BodyLockMultiWrite lock(physics_system_.GetBodyLockInterface(), ids, 2);
+            JPH::Body* a = lock.GetBody(0);
+            JPH::Body* b = lock.GetBody(1);
+            if (!a || !b) return 0;
+
+            switch (desc.type) {
+            case JointType::kBall: {
+                JPH::PointConstraintSettings s;
+                s.mSpace = JPH::EConstraintSpace::WorldSpace;
+                s.mPoint1 = s.mPoint2 = anchor;
+                constraint = s.Create(*a, *b);
+                break;
+            }
+            case JointType::kDistance: {
+                JPH::DistanceConstraintSettings s;
+                s.mSpace = JPH::EConstraintSpace::WorldSpace;
+                s.mPoint1 = a->GetCenterOfMassPosition();
+                s.mPoint2 = b->GetCenterOfMassPosition();
+                if (desc.max_limit > desc.min_limit) { s.mMinDistance = desc.min_limit; s.mMaxDistance = desc.max_limit; }
+                constraint = s.Create(*a, *b);
+                break;
+            }
+            case JointType::kHinge: {
+                JPH::HingeConstraintSettings s;
+                s.mSpace = JPH::EConstraintSpace::WorldSpace;
+                s.mPoint1 = s.mPoint2 = anchor;
+                s.mHingeAxis1 = s.mHingeAxis2 = axis;
+                s.mNormalAxis1 = s.mNormalAxis2 = normal;
+                if (desc.max_limit > desc.min_limit) { s.mLimitsMin = desc.min_limit; s.mLimitsMax = desc.max_limit; }
+                constraint = s.Create(*a, *b);
+                break;
+            }
+            case JointType::kSlider: {
+                JPH::SliderConstraintSettings s;
+                s.mSpace = JPH::EConstraintSpace::WorldSpace;
+                s.mPoint1 = s.mPoint2 = anchor;
+                s.mSliderAxis1 = s.mSliderAxis2 = axis;
+                s.mNormalAxis1 = s.mNormalAxis2 = normal;
+                if (desc.max_limit > desc.min_limit) { s.mLimitsMin = desc.min_limit; s.mLimitsMax = desc.max_limit; }
+                constraint = s.Create(*a, *b);
+                break;
+            }
+            case JointType::kFixed:
+            default: {
+                JPH::FixedConstraintSettings s;
+                s.mSpace = JPH::EConstraintSpace::WorldSpace;
+                s.mAutoDetectPoint = true;  // lock at the current relative transform
+                constraint = s.Create(*a, *b);
+                break;
+            }
+            }
+        }
+        if (!constraint) return 0;
+        physics_system_.AddConstraint(constraint);
+        const u32 jid = next_joint_id_++;
+        joints_[jid] = constraint;
+        return jid;
+    }
+
+    void destroy_joint(u32 joint_id) override {
+        auto it = joints_.find(joint_id);
+        if (it == joints_.end()) return;
+        physics_system_.RemoveConstraint(it->second.GetPtr());
+        joints_.erase(it);
+    }
+
 private:
+    [[nodiscard]] auto bid_of(u32 id) const -> JPH::BodyID {
+        auto it = jolt_ids_.find(id);
+        return (it == jolt_ids_.end()) ? JPH::BodyID() : it->second;
+    }
+
     static constexpr JPH::uint kMaxBodies = 10240;
     static constexpr JPH::uint kMaxBodyPairs = 65536;
     static constexpr JPH::uint kMaxContacts = 20480;
@@ -280,7 +408,9 @@ private:
 
     std::unordered_map<u32, JPH::BodyID> jolt_ids_;
     std::unordered_map<u32, RigidBody> mirrors_;
+    std::unordered_map<u32, JPH::Ref<JPH::Constraint>> joints_;
     u32 next_id_ = 0;
+    u32 next_joint_id_ = 1;  // 0 is reserved for "failed"
     bool needs_optimize_ = false;
 };
 
