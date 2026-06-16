@@ -8,8 +8,16 @@
 #include <okn/physics/dynamics/body.hpp>
 #include <okn/physics/detection/raycast.hpp>
 #include <okn/math/algebra/quat.hpp>
+#include <vector>
 
 namespace okn::physics {
+
+// A pair of bodies that BEGAN touching during a step (collision started). Returned
+// by drain_contacts(); use it for impact sounds, scoring, damage, triggers, etc.
+struct ContactEvent {
+    u32 body_a = 0;
+    u32 body_b = 0;
+};
 
 // Constraint between two bodies. Anchors/axes are in WORLD space at creation time.
 struct JointDesc {
@@ -49,6 +57,10 @@ public:
     // Closest hit against all bodies along the ray.
     [[nodiscard]] virtual auto raycast(const Vec3& origin, const Vec3& dir,
                                        f32 max_dist = 1e30f) const -> RaycastHit = 0;
+
+    // Body pairs that started touching since the last call (the buffer is cleared on
+    // read). Accumulated during step(); poll it once per frame.
+    [[nodiscard]] virtual auto drain_contacts() -> std::vector<ContactEvent> = 0;
 
     // ── Body control (forces/impulses act on the next step; the rest are immediate) ──
     virtual void apply_force(u32 body_id, const Vec3& force) = 0;

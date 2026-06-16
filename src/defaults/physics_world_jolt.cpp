@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -44,6 +45,7 @@
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/Collision/GroupFilter.h>
 #include <Jolt/Physics/Collision/CollisionGroup.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -111,6 +113,25 @@ private:
         return (a < b) ? ((static_cast<u64>(a) << 32) | b) : ((static_cast<u64>(b) << 32) | a);
     }
     std::unordered_set<u64> disabled_;
+};
+
+// Records body pairs that START touching (OnContactAdded) and resolves their okn
+// ids via the reverse map. The single-threaded job system runs contact callbacks on
+// the stepping thread, so no locking is needed.
+class JoltContactListener final : public JPH::ContactListener {
+public:
+    std::vector<ContactEvent>* events = nullptr;
+    const std::unordered_map<u32, u32>* reverse = nullptr;
+
+    void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
+                        const JPH::ContactManifold&, JPH::ContactSettings&) override {
+        if (events == nullptr || reverse == nullptr) { return; }
+        const auto ia = reverse->find(b1.GetID().GetIndexAndSequenceNumber());
+        const auto ib = reverse->find(b2.GetID().GetIndexAndSequenceNumber());
+        if (ia != reverse->end() && ib != reverse->end()) {
+            events->push_back(ContactEvent{ia->second, ib->second});
+        }
+    }
 };
 
 static void jolt_trace(const char* fmt, ...) {
@@ -219,6 +240,9 @@ public:
         physics_system_.Init(kMaxBodies, 0, kMaxBodyPairs, kMaxContacts,
                              bp_layer_interface_, object_vs_bp_filter_, object_pair_filter_);
         physics_system_.SetGravity(JPH::Vec3(0.0f, -9.81f, 0.0f));
+        contact_listener_.events = &contacts_;
+        contact_listener_.reverse = &jph_reverse_;
+        physics_system_.SetContactListener(&contact_listener_);
     }
 
     auto create_body(const RigidBody& desc) -> u32 override {
@@ -252,6 +276,7 @@ public:
         JPH::BodyID bid = bi.CreateAndAddBody(settings, is_static ? JPH::EActivation::DontActivate
                                                                   : JPH::EActivation::Activate);
         jolt_ids_[id] = bid;
+        jph_reverse_[bid.GetIndexAndSequenceNumber()] = id;  // for contact-event id resolution
         RigidBody mirror = desc;
         mirror.body_id = id;
         mirrors_[id] = mirror;
@@ -264,6 +289,7 @@ public:
         if (it == jolt_ids_.end()) return;
         JPH::BodyInterface& bi = physics_system_.GetBodyInterface();
         bi.RemoveBody(it->second);
+        jph_reverse_.erase(it->second.GetIndexAndSequenceNumber());
         bi.DestroyBody(it->second);
         jolt_ids_.erase(it);
         mirrors_.erase(body_id);
@@ -326,6 +352,12 @@ public:
                 if (bid == hit.mBodyID) { out.body_id = id; break; }
             }
         }
+        return out;
+    }
+
+    auto drain_contacts() -> std::vector<ContactEvent> override {
+        std::vector<ContactEvent> out;
+        out.swap(contacts_);   // accumulated during step(); cleared on read
         return out;
     }
 
@@ -466,6 +498,9 @@ private:
     JPH::PhysicsSystem physics_system_;
 
     JPH::Ref<PairCollisionFilter> group_filter_;
+    JoltContactListener contact_listener_;
+    std::vector<ContactEvent> contacts_;
+    std::unordered_map<u32, u32> jph_reverse_;   // Jolt BodyID(index+seq) -> okn body id
     std::unordered_map<u32, JPH::BodyID> jolt_ids_;
     std::unordered_map<u32, RigidBody> mirrors_;
     std::unordered_map<u32, JPH::Ref<JPH::Constraint>> joints_;

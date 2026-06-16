@@ -159,6 +159,34 @@ TEST_CASE("jolt: raycast hits a body") {
     CHECK(hit.body_id == id);
 }
 
+TEST_CASE("jolt: contact events report body pairs that start touching") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -9.81f, 0.0f});
+    Box ground_shape{Vec3{50.0f, 0.5f, 50.0f}};
+    RigidBody ground; ground.type = BodyType::kStatic; ground.position = {0, -0.5f, 0};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    const u32 gid = world->create_body(ground);
+
+    Box box_shape{Vec3{0.5f, 0.5f, 0.5f}};
+    RigidBody b = dyn_at({0.0f, 3.0f, 0.0f}); b.set_shape(&box_shape);
+    const u32 bid = world->create_body(b);
+
+    bool saw_pair = false;
+    int total = 0;
+    for (int i = 0; i < 240; ++i) {
+        world->step(kDt);
+        for (const auto& c : world->drain_contacts()) {
+            ++total;
+            if ((c.body_a == bid && c.body_b == gid) || (c.body_a == gid && c.body_b == bid)) {
+                saw_pair = true;
+            }
+        }
+    }
+    CHECK_MESSAGE(saw_pair, "no contact event for the box landing on the ground");
+    CHECK_MESSAGE(world->drain_contacts().empty(), "drain should have cleared the buffer");
+    (void)total;
+}
+
 TEST_CASE("jolt: compute_energy is finite and positive") {
     auto world = make_jolt_physics_world();
     world->set_gravity({0.0f, -9.81f, 0.0f});
