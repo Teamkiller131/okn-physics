@@ -167,6 +167,8 @@ JPH::Ref<JPH::Shape> make_shape(const RigidBody& desc) {
         JPH::ConvexHullShapeSettings settings(pts);
         JPH::Shape::ShapeResult result = settings.Create();
         if (result.IsValid()) return result.Get();
+        std::fprintf(stderr, "[okn-physics] warning: convex hull creation failed (%s); "
+                             "using a 0.5 sphere fallback\n", result.GetError().c_str());
         return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
     }
     case ShapeType::kMesh: {
@@ -180,14 +182,25 @@ JPH::Ref<JPH::Shape> make_shape(const RigidBody& desc) {
         for (std::size_t i = 0; i + 3 <= idx.size(); i += 3) {
             tris.push_back(JPH::IndexedTriangle(idx[i], idx[i + 1], idx[i + 2], 0));
         }
-        if (verts.empty() || tris.empty()) return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
+        if (verts.empty() || tris.empty()) {
+            std::fprintf(stderr, "[okn-physics] warning: mesh shape has no vertices/triangles; "
+                                 "using a 0.5 sphere fallback\n");
+            return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
+        }
         JPH::MeshShapeSettings settings(verts, tris);
         JPH::Shape::ShapeResult result = settings.Create();
         if (result.IsValid()) return result.Get();
+        std::fprintf(stderr, "[okn-physics] warning: mesh creation failed (%s); "
+                             "using a 0.5 sphere fallback\n", result.GetError().c_str());
         return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
     }
     default:
-        // Heightfield and other shapes fall back to a sphere for now.
+        // Cylinder / Cone / Heightfield are not yet mapped to Jolt. Warn loudly
+        // rather than silently simulating the body as a 0.5 sphere (a latent
+        // correctness trap — the body would collide as a shape it was not given).
+        std::fprintf(stderr, "[okn-physics] warning: shape type %d has no Jolt mapping; "
+                             "using a 0.5 sphere fallback (body will not collide as authored)\n",
+                     static_cast<int>(s->type_id()));
         return JPH::Ref<JPH::Shape>(new JPH::SphereShape(0.5f));
     }
 }
