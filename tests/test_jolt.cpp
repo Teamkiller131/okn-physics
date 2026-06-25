@@ -362,3 +362,89 @@ TEST_CASE("jolt: joint disable_collision lets overlapping bodies swing") {
     REQUIRE(d != nullptr);
     CHECK_MESSAGE(d->position.y < 4.7f, "door did not swing (collision not disabled): y=", d->position.y);
 }
+
+TEST_CASE("jolt: character falls, lands grounded, and walks on the floor") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -20.0f, 0.0f});
+    Box ground_shape{Vec3{50.0f, 0.5f, 50.0f}};
+    RigidBody ground; ground.type = BodyType::kStatic; ground.position = {0, -0.5f, 0};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    world->create_body(ground);
+
+    CharacterDesc cd;
+    cd.position = {0.0f, 3.0f, 0.0f};
+    cd.radius = 0.3f;
+    cd.half_height = 0.5f;
+    const u32 cid = world->create_character(cd);
+
+    // Fall under our own gravity until grounded (the caller owns velocity).
+    f32 vy = 0.0f;
+    bool grounded = false;
+    for (int i = 0; i < 200 && !grounded; ++i) {
+        vy -= 20.0f * kDt;
+        world->character_move(cid, {0.0f, vy, 0.0f}, kDt);
+        if (world->character_is_grounded(cid)) { grounded = true; }
+    }
+    REQUIRE(grounded);
+    const Vec3 landed = world->character_position(cid);
+    // Capsule (half_height 0.5 + radius 0.3) rests with its center ~0.8 above y=0.
+    CHECK_MESSAGE(landed.y > 0.6f, "character sank: y=", landed.y);
+    CHECK_MESSAGE(landed.y < 1.0f, "character floating: y=", landed.y);
+
+    // Walk +x along the floor (small downward keeps it stuck); stays grounded.
+    const f32 x0 = world->character_position(cid).x;
+    for (int i = 0; i < 90; ++i) {
+        world->character_move(cid, {3.0f, -2.0f, 0.0f}, kDt);
+    }
+    const Vec3 after = world->character_position(cid);
+    CHECK_MESSAGE(after.x > x0 + 1.0f, "character did not walk: x=", after.x);
+    CHECK(world->character_is_grounded(cid));
+    const bool on_floor = (after.y > 0.6f) && (after.y < 1.0f);
+    CHECK_MESSAGE(on_floor, "character left the floor: y=", after.y);
+
+    world->destroy_character(cid);
+}
+
+TEST_CASE("jolt: character auto-climbs a low step") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -20.0f, 0.0f});
+    Box ground_shape{Vec3{50.0f, 0.5f, 50.0f}};
+    RigidBody ground; ground.type = BodyType::kStatic; ground.position = {0, -0.5f, 0};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    world->create_body(ground);
+
+    // A 0.25-tall step (top at y=0.25) spanning x in [3,7], in the walk path.
+    Box step_shape{Vec3{2.0f, 0.125f, 5.0f}};
+    RigidBody step; step.type = BodyType::kStatic; step.position = {5.0f, 0.125f, 0.0f};
+    step.inv_mass = 0.0f; step.set_shape(&step_shape);
+    world->create_body(step);
+
+    CharacterDesc cd;
+    cd.position = {0.0f, 3.0f, 0.0f};
+    cd.radius = 0.3f; cd.half_height = 0.5f; cd.step_height = 0.4f;
+    const u32 cid = world->create_character(cd);
+
+    f32 vy = 0.0f;
+    for (int i = 0; i < 200; ++i) {
+        vy -= 20.0f * kDt;
+        world->character_move(cid, {0.0f, vy, 0.0f}, kDt);
+        if (world->character_is_grounded(cid)) { break; }
+    }
+    const f32 floor_y = world->character_position(cid).y;
+
+    // Walk into the step; the controller should auto-climb it (no jump). Gentle
+    // gravity (zeroed while grounded) so the downward velocity can't fight the
+    // step-up. Stop once on top of the step (x>4) so we don't walk off the far end.
+    f32 wy = 0.0f;
+    for (int i = 0; i < 240; ++i) {
+        if (world->character_is_grounded(cid)) { wy = 0.0f; }
+        wy -= 20.0f * kDt;
+        world->character_move(cid, {3.0f, wy, 0.0f}, kDt);
+        if (world->character_position(cid).x > 4.0f) { break; }
+    }
+    const Vec3 atop = world->character_position(cid);
+    CHECK_MESSAGE(atop.x > 3.0f, "did not reach the step: x=", atop.x);
+    CHECK_MESSAGE(atop.y > floor_y + 0.1f, "did not climb the step: y=", atop.y);
+
+    world->destroy_character(cid);
+}

@@ -31,6 +31,18 @@ struct JointDesc {
     bool disable_collision = false;      // skip collision between the two jointed bodies
 };
 
+// A kinematic character controller (capsule): moves with collide-and-slide,
+// auto-steps small ledges, and clamps to walkable slopes. The caller owns the
+// velocity — integrate your own gravity/jump and read is_grounded each frame.
+struct CharacterDesc {
+    Vec3 position{};
+    f32 radius = 0.5f;        // capsule radius
+    f32 half_height = 0.5f;   // half-height of the capsule's cylindrical part
+    f32 max_slope = 0.873f;   // walkable slope limit (radians); ~50 degrees
+    f32 step_height = 0.3f;   // auto step-up height (Jolt walk-stairs)
+    bool plane_2d = false;    // lock motion to the Z=0 XY plane (2D games)
+};
+
 class IPhysicsWorld {
 public:
     virtual ~IPhysicsWorld() = default;
@@ -76,6 +88,17 @@ public:
     // Connect two bodies. Returns an opaque joint id (0 on failure).
     virtual auto create_joint(const JointDesc& desc) -> u32 = 0;
     virtual void destroy_joint(u32 joint_id) = 0;
+
+    // ── Character controller (kinematic capsule) ──
+    virtual auto create_character(const CharacterDesc& desc) -> u32 = 0;
+    virtual void destroy_character(u32 character_id) = 0;
+    // Move with `velocity` for `dt`: collide-and-slide, auto-step small ledges, and
+    // clamp to walkable slopes. The caller integrates gravity/jump into `velocity`.
+    virtual void character_move(u32 character_id, const Vec3& velocity, f32 dt) = 0;
+    [[nodiscard]] virtual auto character_position(u32 character_id) const -> Vec3 = 0;
+    virtual void character_set_position(u32 character_id, const Vec3& position) = 0;
+    [[nodiscard]] virtual auto character_is_grounded(u32 character_id) const -> bool = 0;
+    [[nodiscard]] virtual auto character_ground_normal(u32 character_id) const -> Vec3 = 0;
 };
 
 } // namespace okn::physics

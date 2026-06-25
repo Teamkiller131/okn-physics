@@ -46,6 +46,7 @@
 #include <Jolt/Physics/Collision/GroupFilter.h>
 #include <Jolt/Physics/Collision/CollisionGroup.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -479,6 +480,59 @@ public:
         joints_.erase(it);
     }
 
+    auto create_character(const CharacterDesc& desc) -> u32 override {
+        JPH::Ref<JPH::CharacterVirtualSettings> settings = new JPH::CharacterVirtualSettings();
+        settings->mShape = new JPH::CapsuleShape(desc.half_height, desc.radius);
+        settings->mMaxSlopeAngle = desc.max_slope;
+        settings->mUp = JPH::Vec3::sAxisY();
+        JPH::Ref<JPH::CharacterVirtual> ch = new JPH::CharacterVirtual(
+            settings, to_jph_r(desc.position), JPH::Quat::sIdentity(), &physics_system_);
+        const u32 id = next_character_id_++;
+        characters_[id] = CharacterEntry{ch, desc.step_height, desc.plane_2d};
+        return id;
+    }
+
+    void destroy_character(u32 character_id) override { characters_.erase(character_id); }
+
+    void character_move(u32 character_id, const Vec3& velocity, f32 dt) override {
+        auto it = characters_.find(character_id);
+        if (it == characters_.end()) return;
+        JPH::CharacterVirtual* ch = it->second.ch.GetPtr();
+        ch->SetLinearVelocity(to_jph(velocity));
+        JPH::CharacterVirtual::ExtendedUpdateSettings up;
+        up.mWalkStairsStepUp = JPH::Vec3(0.0f, it->second.step_height, 0.0f);
+        const auto bp = physics_system_.GetDefaultBroadPhaseLayerFilter(Layers::kMoving);
+        const auto of = physics_system_.GetDefaultLayerFilter(Layers::kMoving);
+        ch->ExtendedUpdate(dt, physics_system_.GetGravity(), up, bp, of,
+                           JPH::BodyFilter{}, JPH::ShapeFilter{}, temp_allocator_);
+        if (it->second.plane_2d) {
+            JPH::RVec3 p = ch->GetPosition();
+            p.SetZ(0.0f);
+            ch->SetPosition(p);
+        }
+    }
+
+    [[nodiscard]] auto character_position(u32 character_id) const -> Vec3 override {
+        auto it = characters_.find(character_id);
+        return (it == characters_.end()) ? Vec3{} : from_jph_r(it->second.ch->GetPosition());
+    }
+
+    void character_set_position(u32 character_id, const Vec3& position) override {
+        auto it = characters_.find(character_id);
+        if (it != characters_.end()) { it->second.ch->SetPosition(to_jph_r(position)); }
+    }
+
+    [[nodiscard]] auto character_is_grounded(u32 character_id) const -> bool override {
+        auto it = characters_.find(character_id);
+        return it != characters_.end() &&
+               it->second.ch->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+    }
+
+    [[nodiscard]] auto character_ground_normal(u32 character_id) const -> Vec3 override {
+        auto it = characters_.find(character_id);
+        return (it == characters_.end()) ? Vec3{} : from_jph(it->second.ch->GetGroundNormal());
+    }
+
 private:
     [[nodiscard]] auto bid_of(u32 id) const -> JPH::BodyID {
         auto it = jolt_ids_.find(id);
@@ -504,6 +558,14 @@ private:
     std::unordered_map<u32, JPH::BodyID> jolt_ids_;
     std::unordered_map<u32, RigidBody> mirrors_;
     std::unordered_map<u32, JPH::Ref<JPH::Constraint>> joints_;
+
+    struct CharacterEntry {
+        JPH::Ref<JPH::CharacterVirtual> ch;
+        f32 step_height = 0.3f;
+        bool plane_2d = false;
+    };
+    std::unordered_map<u32, CharacterEntry> characters_;
+    u32 next_character_id_ = 1;
     u32 next_id_ = 0;
     u32 next_joint_id_ = 1;  // 0 is reserved for "failed"
     bool needs_optimize_ = false;
