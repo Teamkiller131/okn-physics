@@ -31,16 +31,24 @@ struct JointDesc {
     bool disable_collision = false;      // skip collision between the two jointed bodies
 };
 
-// A kinematic character controller (capsule): moves with collide-and-slide,
-// auto-steps small ledges, and clamps to walkable slopes. The caller owns the
-// velocity — integrate your own gravity/jump and read is_grounded each frame.
+// Collision shape for a character controller. Capsule (rounded ends) is the general
+// 3D default — it slides over small obstacles. Box (flat bottom) lands stably on
+// ledges and matches tile/sprite collision — the right pick for precise 2D games.
+enum class CharacterShape { Capsule, Box };
+
+// A kinematic character controller: moves with collide-and-slide, auto-steps small
+// ledges, and clamps to walkable slopes. The caller owns the velocity — integrate
+// your own gravity/jump and read is_grounded each frame. The collider spans
+// half_height + radius above and below `position` (so `position` is its center);
+// for a Box, radius is also the half-width/half-depth.
 struct CharacterDesc {
     Vec3 position{};
-    f32 radius = 0.5f;        // capsule radius
-    f32 half_height = 0.5f;   // half-height of the capsule's cylindrical part
+    f32 radius = 0.5f;        // capsule/box radius (half-width); box half-extent on X/Z
+    f32 half_height = 0.5f;   // half-height of the cylindrical (capsule) / straight (box) part
     f32 max_slope = 0.873f;   // walkable slope limit (radians); ~50 degrees
     f32 step_height = 0.3f;   // auto step-up height (Jolt walk-stairs)
     bool plane_2d = false;    // lock motion to the Z=0 XY plane (2D games)
+    CharacterShape shape = CharacterShape::Capsule;
 };
 
 class IPhysicsWorld {

@@ -405,6 +405,51 @@ TEST_CASE("jolt: character falls, lands grounded, and walks on the floor") {
     world->destroy_character(cid);
 }
 
+TEST_CASE("jolt: box-shaped character lands flat and rests on a narrow ledge") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -20.0f, 0.0f});
+    // A narrow ledge spanning x[-1,1], top at y=0.
+    Box ledge_shape{Vec3{1.0f, 0.5f, 1.0f}};
+    RigidBody ledge; ledge.type = BodyType::kStatic; ledge.position = {0, -0.5f, 0};
+    ledge.inv_mass = 0.0f; ledge.set_shape(&ledge_shape);
+    world->create_body(ledge);
+
+    CharacterDesc cd;
+    cd.position = {0.5f, 2.0f, 0.0f};            // drop near the right edge
+    cd.radius = 0.4f;                            // box half-width
+    cd.half_height = 0.1f;                       // box {0.4, 0.5, 0.4}, total half-height 0.5
+    cd.shape = CharacterShape::Box;
+    const u32 cid = world->create_character(cd);
+
+    f32 vy = 0.0f;
+    bool grounded = false;
+    for (int i = 0; i < 200 && !grounded; ++i) {
+        vy -= 20.0f * kDt;
+        world->character_move(cid, {0.0f, vy, 0.0f}, kDt);
+        if (world->character_is_grounded(cid)) { grounded = true; }
+    }
+    REQUIRE(grounded);
+    const Vec3 landed = world->character_position(cid);
+    // Box half-height 0.5 rests with its center ~0.5 above the ledge top (y=0).
+    CHECK_MESSAGE(landed.y > 0.3f, "box sank: y=", landed.y);
+    CHECK_MESSAGE(landed.y < 0.7f, "box floating: y=", landed.y);
+
+    // Rest in place (gentle gravity, no horizontal push): the flat bottom holds the
+    // ledge — it neither sinks nor drifts off the edge.
+    for (int i = 0; i < 120; ++i) {
+        if (world->character_is_grounded(cid)) { vy = 0.0f; }
+        vy -= 20.0f * kDt;
+        world->character_move(cid, {0.0f, vy, 0.0f}, kDt);
+    }
+    const Vec3 rest = world->character_position(cid);
+    CHECK(world->character_is_grounded(cid));
+    const f32 dx = rest.x - landed.x;
+    const bool stayed = (dx < 0.2f) && (dx > -0.2f) && (rest.y > 0.3f);
+    CHECK_MESSAGE(stayed, "box did not rest stably: x=", rest.x, " y=", rest.y);
+
+    world->destroy_character(cid);
+}
+
 TEST_CASE("jolt: character auto-climbs a low step") {
     auto world = make_jolt_physics_world();
     world->set_gravity({0.0f, -20.0f, 0.0f});

@@ -482,7 +482,14 @@ public:
 
     auto create_character(const CharacterDesc& desc) -> u32 override {
         JPH::Ref<JPH::CharacterVirtualSettings> settings = new JPH::CharacterVirtualSettings();
-        settings->mShape = new JPH::CapsuleShape(desc.half_height, desc.radius);
+        if (desc.shape == CharacterShape::Box) {
+            // Box half-extents: radius on X/Z, (half_height + radius) on Y, so the box
+            // spans the same total height as the capsule and `position` is its center.
+            settings->mShape = new JPH::BoxShape(
+                JPH::Vec3(desc.radius, desc.half_height + desc.radius, desc.radius));
+        } else {
+            settings->mShape = new JPH::CapsuleShape(desc.half_height, desc.radius);
+        }
         settings->mMaxSlopeAngle = desc.max_slope;
         settings->mUp = JPH::Vec3::sAxisY();
         JPH::Ref<JPH::CharacterVirtual> ch = new JPH::CharacterVirtual(
