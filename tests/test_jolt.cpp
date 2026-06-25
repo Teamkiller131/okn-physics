@@ -493,3 +493,129 @@ TEST_CASE("jolt: character auto-climbs a low step") {
 
     world->destroy_character(cid);
 }
+
+TEST_CASE("jolt: collision masks decide which bodies collide") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, 0.0f, 0.0f});   // no gravity — isolate the layer filter
+    Box bs{Vec3{0.5f, 0.5f, 0.5f}};
+
+    // Pair 1: overlapping, masks exclude each other -> pass through (stay overlapping).
+    RigidBody a = dyn_at({0.0f, 0.0f, 0.0f}); a.set_shape(&bs);
+    a.collision_group = 1; a.collision_mask = 0;             // collides with nothing
+    RigidBody b = dyn_at({0.2f, 0.0f, 0.0f}); b.set_shape(&bs);
+    b.collision_group = 2; b.collision_mask = 0xFFFFFFFF;
+    const u32 ida = world->create_body(a);
+    const u32 idb = world->create_body(b);
+
+    // Pair 2: same overlap, both default (collide with everything) -> push apart.
+    RigidBody c = dyn_at({10.0f, 0.0f, 0.0f}); c.set_shape(&bs);
+    RigidBody d = dyn_at({10.2f, 0.0f, 0.0f}); d.set_shape(&bs);
+    const u32 idc = world->create_body(c);
+    const u32 idd = world->create_body(d);
+
+    // Pair 3: an OUT-OF-RANGE group (>=32) must still honor its mask, not fail open. e
+    // has group 40 (clamped to 31 + a warning) and mask 0, so it excludes itself from f.
+    RigidBody e = dyn_at({-10.0f, 0.0f, 0.0f}); e.set_shape(&bs);
+    e.collision_group = 40; e.collision_mask = 0;
+    RigidBody f = dyn_at({-9.8f, 0.0f, 0.0f}); f.set_shape(&bs);
+    const u32 ide = world->create_body(e);
+    const u32 idf = world->create_body(f);
+
+    for (int i = 0; i < 90; ++i) { world->step(kDt); }
+
+    const f32 sep_masked  = std::fabs(world->get_body(ida)->position.x - world->get_body(idb)->position.x);
+    const f32 sep_collide = std::fabs(world->get_body(idc)->position.x - world->get_body(idd)->position.x);
+    const f32 sep_oor     = std::fabs(world->get_body(ide)->position.x - world->get_body(idf)->position.x);
+    CHECK_MESSAGE(sep_masked < 0.4f,  "masked-out bodies should pass through: sep=", sep_masked);
+    CHECK_MESSAGE(sep_collide > 0.6f, "default bodies should push apart: sep=", sep_collide);
+    CHECK_MESSAGE(sep_oor    < 0.4f,  "out-of-range group must still honor mask=0: sep=", sep_oor);
+}
+
+TEST_CASE("jolt: a sensor volume fires enter/stay/exit and exerts no force") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -20.0f, 0.0f});
+
+    // Static sensor slab at y=0 the faller drops straight through.
+    Box sensor_shape{Vec3{2.0f, 0.5f, 2.0f}};
+    RigidBody sensor; sensor.type = BodyType::kStatic; sensor.position = {0, 0, 0};
+    sensor.inv_mass = 0.0f; sensor.set_shape(&sensor_shape); sensor.is_sensor = true;
+    const u32 sid = world->create_body(sensor);
+
+    Box ball_shape{Vec3{0.3f, 0.3f, 0.3f}};
+    RigidBody ball = dyn_at({0.0f, 4.0f, 0.0f}); ball.set_shape(&ball_shape);
+    const u32 bid = world->create_body(ball);
+
+    int enter = 0, stay = 0, exit = 0;
+    for (int i = 0; i < 200; ++i) {
+        world->step(kDt);
+        for (const auto& e : world->drain_contacts()) {
+            const bool pair = (e.body_a == sid && e.body_b == bid) || (e.body_a == bid && e.body_b == sid);
+            if (!pair) { continue; }
+            if (e.phase == ContactPhase::Enter) { ++enter; }
+            else if (e.phase == ContactPhase::Stay) { ++stay; }
+            else { ++exit; }
+        }
+    }
+    const f32 final_y = world->get_body(bid)->position.y;
+    CHECK_MESSAGE(enter >= 1, "sensor never fired Enter");
+    CHECK_MESSAGE(stay  >= 1, "sensor never fired Stay");
+    CHECK_MESSAGE(exit  >= 1, "sensor never fired Exit");
+    // No collision response: the ball fell straight through to well below the sensor.
+    CHECK_MESSAGE(final_y < -3.0f, "sensor stopped the faller (should pass through): y=", final_y);
+}
+
+TEST_CASE("jolt: non-sensor contacts report Enter only (collision consumers aren't flooded)") {
+    // Locks the backward-compat guarantee that protects knockdown (thump on any event)
+    // and mario (per-event stomp/hurt): a resting box stays in persistent contact, but
+    // because neither body is a sensor it must NEVER emit Stay/Exit — only Enter.
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -20.0f, 0.0f});
+    Box ground_shape{Vec3{10.0f, 0.5f, 10.0f}};
+    RigidBody ground; ground.type = BodyType::kStatic; ground.position = {0, -0.5f, 0};
+    ground.inv_mass = 0.0f; ground.set_shape(&ground_shape);
+    const u32 gid = world->create_body(ground);
+
+    Box box_shape{Vec3{0.5f, 0.5f, 0.5f}};
+    RigidBody b = dyn_at({0.0f, 1.5f, 0.0f}); b.set_shape(&box_shape);
+    const u32 bid = world->create_body(b);
+
+    int enter = 0, stay = 0, exit = 0;
+    for (int i = 0; i < 240; ++i) {   // fall, land, then rest in a persistent contact
+        world->step(kDt);
+        for (const auto& e : world->drain_contacts()) {
+            const bool pair = (e.body_a == gid && e.body_b == bid) || (e.body_a == bid && e.body_b == gid);
+            if (!pair) { continue; }
+            if (e.phase == ContactPhase::Enter) { ++enter; }
+            else if (e.phase == ContactPhase::Stay) { ++stay; }
+            else { ++exit; }
+        }
+    }
+    CHECK_MESSAGE(enter >= 1, "began-touching Enter never fired for the resting box");
+    CHECK_MESSAGE(stay == 0, "non-sensor contact leaked Stay (would flood collision consumers): n=", stay);
+    CHECK_MESSAGE(exit == 0, "non-sensor contact leaked Exit: n=", exit);
+}
+
+TEST_CASE("jolt: a masked-out body does not trigger a sensor") {
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -20.0f, 0.0f});
+
+    Box sensor_shape{Vec3{2.0f, 0.5f, 2.0f}};
+    RigidBody sensor; sensor.type = BodyType::kStatic; sensor.position = {0, 0, 0};
+    sensor.inv_mass = 0.0f; sensor.set_shape(&sensor_shape); sensor.is_sensor = true;
+    sensor.collision_group = 1; sensor.collision_mask = (1u << 3);   // detects only group 3
+    const u32 sid = world->create_body(sensor);
+
+    Box ball_shape{Vec3{0.3f, 0.3f, 0.3f}};
+    RigidBody ball = dyn_at({0.0f, 4.0f, 0.0f}); ball.set_shape(&ball_shape);
+    ball.collision_group = 2; ball.collision_mask = 0xFFFFFFFF;      // group 2 — not detected
+    const u32 bid = world->create_body(ball);
+
+    int events = 0;
+    for (int i = 0; i < 200; ++i) {
+        world->step(kDt);
+        for (const auto& e : world->drain_contacts()) {
+            if ((e.body_a == sid && e.body_b == bid) || (e.body_a == bid && e.body_b == sid)) { ++events; }
+        }
+    }
+    CHECK_MESSAGE(events == 0, "sensor fired for a masked-out body: n=", events);
+}

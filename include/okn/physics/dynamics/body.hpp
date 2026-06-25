@@ -28,9 +28,20 @@ public:
     bool asleep = false;
 
     u32 body_id = 0;
+    // Layer filtering: collision_group is this body's layer index (0..31); two bodies
+    // collide only if each one's mask includes the other's group bit. Default group 0
+    // + all-ones mask = collides with everything.
     u32 collision_mask = 0xFFFFFFFF;
     u32 collision_group = 0;
     bool ccd_enabled = false;  // continuous collision detection for fast bodies
+    bool is_sensor = false;    // trigger volume: detects overlaps (Enter/Stay/Exit contact
+                               // events) but exerts no collision response (no impulse).
+                               // Caveats: a STATIC sensor loses contact with a body once it
+                               // falls asleep (Jolt) and reports a phantom Exit while the body
+                               // is still inside — set allow_sleep=false on bodies that must
+                               // stay tracked at rest in a trigger. Destroying a body
+                               // mid-overlap does not emit a final Exit.
+    bool allow_sleep = true;   // false keeps a resting body simulating (and trigger-tracked)
 
     void apply_force(const Vec3& force, const Vec3& point);
     void apply_impulse(const Vec3& impulse, const Vec3& point);

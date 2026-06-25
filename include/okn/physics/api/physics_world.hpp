@@ -12,11 +12,19 @@
 
 namespace okn::physics {
 
-// A pair of bodies that BEGAN touching during a step (collision started). Returned
-// by drain_contacts(); use it for impact sounds, scoring, damage, triggers, etc.
+// Phase of a contact. Regular (non-sensor) collisions report only Enter — the
+// began-touching event games use for impacts/scoring (backward compatible). A body
+// flagged is_sensor (a trigger volume) reports the full lifecycle: Enter when an
+// overlap begins, Stay each step it persists, Exit when it ends.
+enum class ContactPhase { Enter, Stay, Exit };
+
+// A pair of bodies whose contact changed during a step. `phase` is Enter for any
+// began-touching pair; Stay/Exit are emitted only when at least one body is a sensor.
+// Returned by drain_contacts(); use it for impact sounds, scoring, damage, triggers.
 struct ContactEvent {
     u32 body_a = 0;
     u32 body_b = 0;
+    ContactPhase phase = ContactPhase::Enter;
 };
 
 // Constraint between two bodies. Anchors/axes are in WORLD space at creation time.

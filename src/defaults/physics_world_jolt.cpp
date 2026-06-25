@@ -99,39 +99,70 @@ public:
     }
 };
 
-// Disables collision between specific body pairs (used for jointed bodies that
-// would otherwise interpenetrate). Every body is given this filter and a sub-group
-// id equal to its okn body id, so a registered (id_a, id_b) pair never collides.
+// One filter does two jobs, both keyed by each body's sub-group id (== its okn body
+// id): (1) disables collision for specific jointed PAIRS that would interpenetrate;
+// (2) honors per-body collision layers/masks — two bodies collide only if each one's
+// mask includes the other's group bit (the engine's N-layer gameplay filter).
 class PairCollisionFilter final : public JPH::GroupFilter {
 public:
     void disable_pair(u32 a, u32 b) { disabled_.insert(key(a, b)); }
+    void set_group_mask(u32 id, u32 group, u32 mask) { gm_[id] = {group, mask}; }
+    void erase_body(u32 id) { gm_.erase(id); }
+
     bool CanCollide(const JPH::CollisionGroup& g1, const JPH::CollisionGroup& g2) const override {
-        if (disabled_.empty()) return true;
-        return disabled_.find(key(g1.GetSubGroupID(), g2.GetSubGroupID())) == disabled_.end();
+        const u32 a = g1.GetSubGroupID(), b = g2.GetSubGroupID();
+        if (!disabled_.empty() && disabled_.find(key(a, b)) != disabled_.end()) { return false; }
+        const auto ia = gm_.find(a), ib = gm_.find(b);
+        if (ia != gm_.end() && ib != gm_.end()) {
+            const u32 ga = ia->second.first,  ma = ia->second.second;
+            const u32 gb = ib->second.first,  mb = ib->second.second;
+            // Mutual: each body's mask must contain the OTHER's group bit (group < 32).
+            if (gb < 32u && (ma & (1u << gb)) == 0u) { return false; }
+            if (ga < 32u && (mb & (1u << ga)) == 0u) { return false; }
+        }
+        return true;
     }
 private:
     static u64 key(u32 a, u32 b) {
         return (a < b) ? ((static_cast<u64>(a) << 32) | b) : ((static_cast<u64>(b) << 32) | a);
     }
     std::unordered_set<u64> disabled_;
+    std::unordered_map<u32, std::pair<u32, u32>> gm_;   // okn body id -> {group, mask}
 };
 
-// Records body pairs that START touching (OnContactAdded) and resolves their okn
-// ids via the reverse map. The single-threaded job system runs contact callbacks on
-// the stepping thread, so no locking is needed.
+// Records contact lifecycle events and resolves okn ids via the reverse map. ENTER is
+// reported for every began-touching pair (the long-standing impact/score signal). STAY
+// and EXIT are reported only when at least one body is a SENSOR (trigger volume), so
+// plain collision consumers keep seeing only Enter and aren't flooded. The single-
+// threaded job system runs contact callbacks on the stepping thread, so no locking.
 class JoltContactListener final : public JPH::ContactListener {
 public:
     std::vector<ContactEvent>* events = nullptr;
     const std::unordered_map<u32, u32>* reverse = nullptr;
+    const std::unordered_set<u32>* sensors = nullptr;
 
     void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
                         const JPH::ContactManifold&, JPH::ContactSettings&) override {
+        emit(b1.GetID(), b2.GetID(), ContactPhase::Enter, false);
+    }
+    void OnContactPersisted(const JPH::Body& b1, const JPH::Body& b2,
+                            const JPH::ContactManifold&, JPH::ContactSettings&) override {
+        emit(b1.GetID(), b2.GetID(), ContactPhase::Stay, true);
+    }
+    void OnContactRemoved(const JPH::SubShapeIDPair& pair) override {
+        emit(pair.GetBody1ID(), pair.GetBody2ID(), ContactPhase::Exit, true);
+    }
+private:
+    void emit(JPH::BodyID a, JPH::BodyID b, ContactPhase phase, bool sensor_only) {
         if (events == nullptr || reverse == nullptr) { return; }
-        const auto ia = reverse->find(b1.GetID().GetIndexAndSequenceNumber());
-        const auto ib = reverse->find(b2.GetID().GetIndexAndSequenceNumber());
-        if (ia != reverse->end() && ib != reverse->end()) {
-            events->push_back(ContactEvent{ia->second, ib->second});
+        const auto ia = reverse->find(a.GetIndexAndSequenceNumber());
+        const auto ib = reverse->find(b.GetIndexAndSequenceNumber());
+        if (ia == reverse->end() || ib == reverse->end()) { return; }
+        if (sensor_only) {
+            if (sensors == nullptr) { return; }
+            if (sensors->count(ia->second) == 0 && sensors->count(ib->second) == 0) { return; }
         }
+        events->push_back(ContactEvent{ia->second, ib->second, phase});
     }
 };
 
@@ -243,6 +274,7 @@ public:
         physics_system_.SetGravity(JPH::Vec3(0.0f, -9.81f, 0.0f));
         contact_listener_.events = &contacts_;
         contact_listener_.reverse = &jph_reverse_;
+        contact_listener_.sensors = &sensor_ids_;
         physics_system_.SetContactListener(&contact_listener_);
     }
 
@@ -270,9 +302,22 @@ public:
         if (desc.ccd_enabled) settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
 
         const u32 id = next_id_++;
-        // Sub-group id = okn body id, so joints can disable collision for a pair.
+        // Sub-group id = okn body id, so the pair filter can disable joint pairs AND
+        // look up this body's collision layer/mask.
         settings.mCollisionGroup = JPH::CollisionGroup(group_filter_.GetPtr(), 0,
                                                        static_cast<JPH::CollisionGroup::SubGroupID>(id));
+        // The mask is 32 bits, so groups are 0..31. Clamp an out-of-range group (and warn)
+        // rather than letting the shift-guard silently fail OPEN (a group-40 body would
+        // ignore its own mask and collide with everything).
+        u32 group = desc.collision_group;
+        if (group >= 32u) {
+            std::fprintf(stderr, "[okn-physics] collision_group %u out of range (0..31); clamped to 31\n", group);
+            group = 31u;
+        }
+        group_filter_->set_group_mask(id, group, desc.collision_mask);
+        settings.mIsSensor = desc.is_sensor;
+        settings.mAllowSleeping = desc.allow_sleep;
+        if (desc.is_sensor) { sensor_ids_.insert(id); }
 
         JPH::BodyID bid = bi.CreateAndAddBody(settings, is_static ? JPH::EActivation::DontActivate
                                                                   : JPH::EActivation::Activate);
@@ -289,11 +334,15 @@ public:
         auto it = jolt_ids_.find(body_id);
         if (it == jolt_ids_.end()) return;
         JPH::BodyInterface& bi = physics_system_.GetBodyInterface();
-        bi.RemoveBody(it->second);
+        bi.RemoveBody(it->second);   // NOTE: Jolt defers the removal's OnContactRemoved to the next
+                                     // step, after the id maps below are erased — so a body destroyed
+                                     // mid-overlap does NOT emit a final Exit (documented on is_sensor).
         jph_reverse_.erase(it->second.GetIndexAndSequenceNumber());
         bi.DestroyBody(it->second);
         jolt_ids_.erase(it);
         mirrors_.erase(body_id);
+        group_filter_->erase_body(body_id);
+        sensor_ids_.erase(body_id);
     }
 
     auto get_body(u32 body_id) -> RigidBody* override {
@@ -561,6 +610,7 @@ private:
     JPH::Ref<PairCollisionFilter> group_filter_;
     JoltContactListener contact_listener_;
     std::vector<ContactEvent> contacts_;
+    std::unordered_set<u32> sensor_ids_;         // okn ids of sensor bodies (Stay/Exit gating)
     std::unordered_map<u32, u32> jph_reverse_;   // Jolt BodyID(index+seq) -> okn body id
     std::unordered_map<u32, JPH::BodyID> jolt_ids_;
     std::unordered_map<u32, RigidBody> mirrors_;
