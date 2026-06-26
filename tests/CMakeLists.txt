@@ -10,7 +10,7 @@ file(GLOB_RECURSE ${TESTS_TARGET}_SRC
 if(${TESTS_TARGET}_SRC)
     find_package(doctest CONFIG QUIET)
     if(NOT doctest_FOUND)
-        set(doctest_DIR "D:/vcpkg/installed/x64-windows/share/doctest")
+        set(doctest_DIR "$ENV{VCPKG_ROOT}/installed/x64-windows/share/doctest")
         find_package(doctest CONFIG QUIET)
     endif()
     if(doctest_FOUND)
