@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 #include <okn/physics/impl/physics_factory.hpp>
 #include <okn/physics/dynamics/body.hpp>
+#include <okn/physics/detection/trigger_volume.hpp>
 #include <okn/physics/shapes/box.hpp>
 #include <okn/physics/shapes/sphere.hpp>
 #include <okn/physics/shapes/capsule.hpp>
@@ -618,4 +619,50 @@ TEST_CASE("jolt: a masked-out body does not trigger a sensor") {
         }
     }
     CHECK_MESSAGE(events == 0, "sensor fired for a masked-out body: n=", events);
+}
+
+TEST_CASE("jolt: TriggerSet routes a kinematic proxy's enter/stay/exit (the player-trigger pattern)") {
+    // The reusable game pattern trigger_volume.hpp documents: a goal/checkpoint sensor
+    // (group 2, detects only group 1) + a kinematic player-proxy (group 1, meets only
+    // group 2 — invisible to the rest of gameplay), teleported to the character each
+    // frame. Also the suite's first kinematic-vs-sensor coverage.
+    auto world = make_jolt_physics_world();
+    world->set_gravity({0.0f, -20.0f, 0.0f});
+
+    TriggerSet triggers(*world);
+    int enter = 0, stay = 0, exit = 0;
+    const u32 tid = triggers.add_box({0, 0, 0}, {1.0f, 1.0f, 1.0f},
+        {.on_enter = [&](u32, u32) { ++enter; },
+         .on_stay  = [&](u32, u32) { ++stay; },
+         .on_exit  = [&](u32, u32) { ++exit; }},
+        /*group=*/2, /*mask=*/(1u << 1));
+    CHECK_EQ(triggers.size(), 1u);
+
+    Box proxy_shape{Vec3{0.4f, 0.5f, 0.4f}};
+    RigidBody proxy; proxy.type = BodyType::kKinematic; proxy.position = {6.0f, 0.0f, 0.0f};
+    proxy.set_shape(&proxy_shape);
+    proxy.collision_group = 1; proxy.collision_mask = (1u << 2);
+    proxy.allow_sleep = false;   // stay trigger-tracked while parked inside
+    const u32 pid = world->create_body(proxy);
+    CHECK_NE(pid, tid);
+
+    const auto pump = [&](int steps) {
+        for (int i = 0; i < steps; ++i) {
+            world->step(kDt);
+            triggers.dispatch(world->drain_contacts());
+        }
+    };
+
+    pump(5);   // far away: nothing fires
+    CHECK_EQ(enter + stay + exit, 0);
+
+    world->set_transform(pid, {0.0f, 0.0f, 0.0f}, okn::math::Quat{0, 0, 0, 1});   // teleport IN
+    pump(8);
+    CHECK_MESSAGE(enter >= 1, "kinematic proxy entering the trigger never fired on_enter");
+    CHECK_MESSAGE(stay >= 1, "parked proxy never fired on_stay");
+    CHECK_MESSAGE(exit == 0, "on_exit fired while still inside: n=", exit);
+
+    world->set_transform(pid, {6.0f, 0.0f, 0.0f}, okn::math::Quat{0, 0, 0, 1});   // teleport OUT
+    pump(8);
+    CHECK_MESSAGE(exit >= 1, "proxy leaving the trigger never fired on_exit");
 }
